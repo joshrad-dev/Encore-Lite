@@ -536,6 +536,32 @@ Found for 0.4.9:
   change other data in its place: queries for a stand-in match nothing, it is left out of the question for access, and samples of it are not
   saved. `scripts/test_health_types.sh` checks that on the phone.
 
+Found for 0.4.10:
+
+- A framework of an app can pass on single symbols of system libraries through its table of exports, and the app's other programs then name
+  the framework as their source. LINUX DO has 1100 of them, 32 of which iOS 16 lacks (issue 23). The adapter reads such entries like imports and
+  points them at the library that has the symbol (`encore_parse_reexports` in `rewrite.cpp`, `parse_reexports` in `scripts/macho.py`).
+- `SortDescriptor(_:comparator:order:)` for a `String` key path is new in iOS 17. Its stand-in returned zeros, and SwiftData's fetch then crashed on
+  the empty descriptor (VirPulse, issue 17).
+- A `ModelContext` an app makes itself is used on whatever thread the app likes. Its autosave ran on Core Data's queue, beside changes on the main
+  thread. It now saves on the main thread for changes made there, on the queue for a model actor, and else when the app saves or lets go of it.
+- An install the system refuses never reaches `encore-patch`. Export Logs has the installer's errors now (`logs/failed-installs.log`).
+
+Found for 0.4.11:
+
+- `dlsym` on a library also looks in what the library links, dyld does not when it binds. libc++ of iOS 16 links libc++abi but passes on less of
+  it than newer ones: T3 Code asks libc++ for `__cxa_decrement_exception_refcount` and did not start (issue 24). `probe` goes by the export
+  table now, and the three such functions are in `frameworks/CxxExceptions.c`.
+- `AppShortcutParameterPresentation` and what belongs to it (iOS 17) are values an app builds at launch for its shortcuts. RevenueCat ended there
+  (issue 24). iOS 16 shows the shortcut without the presentation.
+- `LinePlot` and `AreaPlot` over a collection (iOS 18) become one mark per element (`frameworks/ChartsPlots.swift`).
+- TikTok has a program of 1 GB, and rewriting it took 2 GB of memory where iOS allows 1.2 (issue 24). Large blocks are mapped files without a
+  name now (`tweak/patcher/bytes.h`): 18 MB on the phone. TikTok's build for iOS 15 needs no patch; Apple sends the one for iOS 18 to phones
+  that could run it when App Store compatibility is on.
+- installd takes a data folder with the identifier of an extension for an app of that name, and refuses the app the extension belongs to:
+  `MIInstallerErrorDomain` 81, "is already installed" (ChatGPT, issue 5). A program of the extension that was started by itself leaves such a
+  folder behind. `EncoreInstaller` lets the install go on when no app has the identifier.
+
 What is missing or different: `Section(isExpanded:)` is always open, SwiftData has no iCloud sync or history,
 `SubscriptionStoreView(groupID:)` shows only plans the app has asked for or the person has bought, zoom transitions and the glass of iOS 26 do nothing, text renderers draw plain text, the
-photo picker is always a sheet, map features cannot be selected, and there are no function plots.
+photo picker is always a sheet, map features cannot be selected, and plots of a function do not exist.

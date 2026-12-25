@@ -157,7 +157,7 @@ except for popovers, which `better` in `addHelpers` lists.
 `encore_replace_section` gives all programs built for iOS 17 and later the `Section` with four fields. `EncoreApps16` does that at launch, but only
 for a program that names the initializer with `isExpanded`; the others have the four fields compiled in as well.
 
-Goodnotes 7.2.2 (needs iOS 18.6) runs with this on an M1 iPad with iOS 16.1.1 and Dopamine.
+Goodnotes 7.2.2 (needs iOS 18.6) runs on an M1 iPad with iOS 16.1.1 and Dopamine with the version of this for release 0.4.3.
 
 ## Building it
 

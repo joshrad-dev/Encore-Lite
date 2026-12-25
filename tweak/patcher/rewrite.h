@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "bytes.h"
 
 // What iOS 16's libraries export. Paths are install names.
 struct ExportSource {
@@ -48,8 +49,6 @@ struct RewriteSettings {
 
 struct RewriteReport { int redirected = 0, weakened = 0, standIns = 0; bool addedLibrary = false; };
 
-using Bytes = std::vector<uint8_t>;
-
 std::string encore_library_leaf(const std::string &path);
 bool encore_is_macho(const Bytes &data);
 bool encore_is_executable(const Bytes &data);
@@ -60,6 +59,9 @@ uint64_t encore_header_room(const Bytes &data);
 bool encore_is_encrypted(const Bytes &data);
 // Throws std::runtime_error when there are no fixups. Entries of a program with classic fixups can only be read (format 0).
 ImportTable encore_parse_imports(const Bytes &data);
+// Symbols a library passes on from another one, each by itself, through its table of exports (format 4: only the library can be changed).
+// Whoever imports them names the library that passes them on, so what iOS 16 lacks has to be put right here.
+std::vector<Import> encore_parse_reexports(const Bytes &data);
 // fixups.cpp: programs that describe their imports with LC_DYLD_INFO opcodes, and the same program with chained fixups.
 bool encore_has_classic_fixups(const Bytes &data);
 void encore_classic_imports(const Bytes &data, const std::function<void(const std::string &name, int ordinal, bool weak)> &body);
