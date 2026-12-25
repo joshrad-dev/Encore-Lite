@@ -83,13 +83,14 @@ extension TaskGroup.Iterator {
   }
 }
 
-extension ThrowingTaskGroup.Iterator where Failure == any Error {
+extension ThrowingTaskGroup.Iterator {
   @_silgen_name("$sScg8IteratorV4nextxSgyYaKF")
   mutating func legacyNext() async throws -> Element?
 
   @_silgen_name("$sScg8IteratorV4next9isolationxSgScA_pSgYi_tYaq_YKF")
-  public mutating func _enc_next(isolation actor: isolated (any Actor)?) async throws -> Element? {
-    return try await self.legacyNext()
+  public mutating func _enc_next(isolation actor: isolated (any Actor)?) async throws(Failure) -> Element? {
+    // Typed: the caller expects the error in memory of its own, not returned.
+    do { return try await self.legacyNext() } catch { throw error as! Failure }
   }
 }
 
@@ -108,8 +109,9 @@ extension AsyncThrowingStream.Iterator {
   mutating func legacyNext() async throws -> Element?
 
   @_silgen_name("$sScs8IteratorV4next9isolationxSgScA_pSgYi_tYaq_YKF")
-  public mutating func _enc_next(isolation actor: isolated (any Actor)?) async throws -> Element? {
-    return try await self.legacyNext()
+  public mutating func _enc_next(isolation actor: isolated (any Actor)?) async throws(Failure) -> Element? {
+    // Typed: the caller expects the error in memory of its own, not returned.
+    do { return try await self.legacyNext() } catch { throw error as! Failure }
   }
 }
 

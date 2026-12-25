@@ -29,3 +29,17 @@ extension Section where Parent: View, Content: View, Footer == EmptyView {
         self.init(header: header, content: content(), footer: EmptyView(), isExpanded: nil)
     }
 }
+
+extension Section where Parent: View, Content: View, Footer: View {
+    @_silgen_name("$s7EncoreX7SectionVA2A4ViewRzAaDR_AaDR0_rlE6header6footer7contentACyxq_q0_Gx_q0_q_yXEtcfC")
+    public init(header: Parent, footer: Footer, content: () -> Content) {
+        self.init(header: header, content: content(), footer: footer, isExpanded: nil)
+    }
+}
+
+extension Section where Parent == EmptyView, Content: View, Footer: View {
+    @_silgen_name("$s7EncoreX7SectionVA2A9EmptyViewVRszAA0E0R_AaFR0_rlE6footer7contentACyAEq_q0_Gq0__q_yXEtcfC")
+    public init(footer: Footer, content: () -> Content) {
+        self.init(header: EmptyView(), content: content(), footer: footer, isExpanded: nil)
+    }
+}

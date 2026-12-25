@@ -1,11 +1,13 @@
 // SwiftUI.Section gained an optional expansion binding in iOS 17.
 // Its metadata, constructors and View witness must agree on the layout.
-// Only a client of the newer expansion initializer needs this family.
+// Clients of the newer expansion initializer need this family, and any code built for iOS 17 or later.
 #pragma once
 #include <stdint.h>
 #include <string.h>
 #define SECTION_CREATE "6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ"
 #define SECTION_HEADER "A2A4ViewRzAaDR_AA05EmptyD0VRs0_rlE6header7contentACyxq_AFGx_q_yXEtcfC"
+#define SECTION_BOTH "A2A4ViewRzAaDR_AaDR0_rlE6header6footer7contentACyxq_q0_Gx_q0_q_yXEtcfC"
+#define SECTION_FOOTER "A2A9EmptyViewVRszAA0E0R_AaFR0_rlE6footer7contentACyAEq_q0_Gq0__q_yXEtcfC"
 #define SECTION_VIEW "yxq_q0_GAA4ViewA2aERzAaER_AaER0_rlMc"
 #define LEGACY_SECTION "_$s7SwiftUI7SectionV"
 #define EXPANDED_SECTION "_$s7EncoreX7SectionV"
@@ -17,6 +19,8 @@ DECLARE_SECTION(SectionType, "Ma")
 DECLARE_SECTION(SectionName, "Mn")
 DECLARE_SECTION(SectionView, SECTION_VIEW)
 DECLARE_SECTION(SectionHeader, SECTION_HEADER)
+DECLARE_SECTION(SectionBoth, SECTION_BOTH)
+DECLARE_SECTION(SectionFooter, SECTION_FOOTER)
 #undef DECLARE_SECTION
 extern const char expandedSectionCreate __asm__(EXPANDED_SECTION SECTION_CREATE);
 #endif
@@ -34,6 +38,8 @@ static uintptr_t expandedSection(const char *name, uintptr_t old) {
     SECTION_MATCH(SectionName, "Mn")
     SECTION_MATCH(SectionView, SECTION_VIEW)
     SECTION_MATCH(SectionHeader, SECTION_HEADER)
+    SECTION_MATCH(SectionBoth, SECTION_BOTH)
+    SECTION_MATCH(SectionFooter, SECTION_FOOTER)
 #undef SECTION_MATCH
     return 0;
 }
@@ -44,6 +50,8 @@ __attribute__((unused)) static uintptr_t legacySection(const char *name) {
     SECTION_MATCH(SectionName, "Mn")
     SECTION_MATCH(SectionView, SECTION_VIEW)
     SECTION_MATCH(SectionHeader, SECTION_HEADER)
+    SECTION_MATCH(SectionBoth, SECTION_BOTH)
+    SECTION_MATCH(SectionFooter, SECTION_FOOTER)
 #undef SECTION_MATCH
     return 0;
 }

@@ -293,6 +293,17 @@ static void supplyConstants(int fd, const struct mach_header_64 *mh, intptr_t sl
     }
 }
 
+// Code built for iOS 17 or later has the four fields of its Section compiled in, whether or not it uses the expansion initializer.
+static bool builtForExpansion(const struct mach_header_64 *mh) {
+    const uint8_t *at = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; ++i) {
+        const struct load_command *lc = (const void *)at;
+        if (lc->cmd == LC_BUILD_VERSION) return ((const struct build_version_command *)lc)->minos >= 17 << 16;
+        at += lc->cmdsize;
+    }
+    return false;
+}
+
 static void supplyAvailability(const struct mach_header_64 *mh, const char *path, intptr_t slide, bool extension) {
     Layout l = {};
     if (!layout(mh, &l) || (extension && !l.widgetKit)) return;
@@ -333,7 +344,7 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
         const struct dyld_chained_import *imports = (const void *)(data + h->imports_offset);
         const char *names = (const char *)data + h->symbols_offset;
         size_t nbytes = length - h->symbols_offset;
-        bool ownsStorage = false, usesExpansion = false;
+        bool ownsStorage = false, usesExpansion = !extension && builtForExpansion(mh);
         // Literal array metadata lives in __const, outside the GOT. A
         // strong two-level reference to this exact provider is sufficient.
         uintptr_t *values = NULL;
