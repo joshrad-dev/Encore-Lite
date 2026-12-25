@@ -23,6 +23,7 @@
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -158,7 +159,13 @@ static NSString *sha256(NSString *path) {
 // launchd's jobs and their children are killed at a few megabytes.
 static void raiseMemoryLimit(pid_t pid) {
 #if !TARGET_OS_OSX
-    memorystatus_control(6 /* set task limit */, pid, 1200, nullptr, 0);
+    // Every rewritten file is held until all are done: Goodnotes needs more than 1200 MB. Half of the memory, up to 4 GB.
+    static const uint32_t limit = [] {
+        uint64_t memory = 0; size_t size = sizeof memory;
+        if (sysctlbyname("hw.memsize", &memory, &size, nullptr, 0)) memory = 0;
+        return (uint32_t)std::min<uint64_t>(4096, std::max<uint64_t>(1200, memory >> 21));
+    }();
+    memorystatus_control(6 /* set task limit */, pid, limit, nullptr, 0);
 #else
     (void)pid;
 #endif
