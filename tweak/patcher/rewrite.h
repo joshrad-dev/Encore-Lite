@@ -1,9 +1,11 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -44,40 +46,51 @@ struct RewriteSettings {
     std::unordered_set<std::string> catalog;                 // "leaf\tsymbol"
 };
 
-struct RewriteReport { int redirected = 0, weakened = 0, standIns = 0; bool addedLibrary = false, simplified = false; };
+struct RewriteReport { int redirected = 0, weakened = 0, standIns = 0; bool addedLibrary = false; };
 
 using Bytes = std::vector<uint8_t>;
 
 std::string encore_library_leaf(const std::string &path);
 bool encore_is_macho(const Bytes &data);
+bool encore_is_executable(const Bytes &data);
+bool encore_has_rpath(const Bytes &data, const std::string &rpath);
+// How long the header is once the libraries in `paths` are loaded from there, and how long it can be.
+uint64_t encore_header_size(const Bytes &data, const std::map<std::string, std::string> &paths);
+uint64_t encore_header_room(const Bytes &data);
 bool encore_is_encrypted(const Bytes &data);
-ImportTable encore_parse_imports(const Bytes &data);         // throws std::runtime_error when there are no chained fixups
+// Throws std::runtime_error when there are no fixups. Entries of a program with classic fixups can only be read (format 0).
+ImportTable encore_parse_imports(const Bytes &data);
+// fixups.cpp: programs that describe their imports with LC_DYLD_INFO opcodes, and the same program with chained fixups.
+bool encore_has_classic_fixups(const Bytes &data);
+void encore_classic_imports(const Bytes &data, const std::function<void(const std::string &name, int ordinal, bool weak)> &body);
+Bytes encore_chain_fixups(Bytes original);
 // Throws std::runtime_error when the image cannot be rewritten; it is then used as it is.
-Bytes encore_rewrite_macho(const Bytes &original, const RewriteSettings &settings, const Findings &found, ExportSource &exports,
+// These three take the image over: give it with std::move, a large app has programs of 200 MB.
+Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &settings, const Findings &found, ExportSource &exports,
                            bool widget, RewriteReport &report);
 // Whether the image has a strong import iOS 16 lacks, so it genuinely has to be rewritten. Reads only the import tables, which
-// are never in the encrypted range, so it answers for an image that is still encrypted. Binaries the rewriter cannot touch
-// (no chained fixups) answer false: it would copy them unchanged anyway.
+// are never in the encrypted range, so it answers for an image that is still encrypted. One without imports answers false.
 bool encore_needs_rewrite(const Bytes &original, const RewriteSettings &settings, const Findings &found, ExportSource &exports);
 // Point the image's loads of the libraries in `paths` (install name -> path to load instead) there. The order of the libraries, and
 // so every import, stays the same. Adds what it moved to `moved`. Throws std::runtime_error when the header has no room.
-Bytes encore_move_libraries(const Bytes &original, const std::map<std::string, std::string> &paths, std::set<std::string> &moved);
-// Adds a weak load of one more library after the others, so every import stays the same. Throws when the header has no room.
-Bytes encore_add_weak_library(const Bytes &original, const std::string &path);
-// Writes the import table in the only format the compat library reads at launch. False, and unchanged, if it is or cannot be.
-bool encore_simplify_imports(Bytes &data);
-// Gives an image built for iOS 17 or later the compat library's Section, all of it, or leaves the image as it is (false). `more`: the
-// path of the library with the initializers the compat library lacks; `usesMore` is set if the image loads it. Throws like the above.
-bool encore_replace_section(Bytes &data, const std::unordered_set<std::string> &compatExports, const std::string &compatLeaf,
-                            const std::string &more, bool &usesMore);
+Bytes encore_move_libraries(Bytes original, const std::map<std::string, std::string> &paths, std::set<std::string> &moved);
+// Adds a weak load of one more library after the others, so every import stays the same, and returns its number. One with the same file name
+// that is there already serves. Throws, and changes nothing, when the header has no room.
+uint32_t encore_add_weak_library(Bytes &data, const std::string &path);
+// Gives an image built for iOS 17 or later the compat library's Section, all of it, or leaves the image as it is (false).
+bool encore_replace_section(Bytes &data, const std::unordered_set<std::string> &compatExports, const std::string &compatLeaf);
 // Gives an image what an app's own minimum lets it use without asking, and this system lacks: `offered`, the names that the library at `path`
-// has, and Accelerate's functions under the name they had before iOS 16.4. Returns how many. `uses` is set if the image loads the library.
+// has, and Accelerate's functions under the name they had before iOS 16.4. Returns how many. `present`: what the other embedded libraries
+// have. `better`: of these, what `path` has to replace. `uses` is set if the image loads the library.
 int encore_fill_gaps(Bytes &data, const std::unordered_set<std::string> &offered, const std::unordered_set<std::string> &present,
                      const std::unordered_set<std::string> &better, const std::string &path, ExportSource &exports, bool &uses);
+// An app patched by an earlier version can take from its helper `leaf` what that no longer offers, because the compat library has it now.
+bool encore_leave_helper(Bytes &data, const std::string &leaf, const std::unordered_set<std::string> &offered,
+                         const std::unordered_set<std::string> &compatExports, const std::string &compatLeaf);
 // Where this system has a library it does not have at the path apps name, or that path itself.
 std::string encore_present_path(const std::string &path, ExportSource &exports);
 // The image with those paths in its load commands. `changed`: it names such a library.
-Bytes encore_present_libraries(const Bytes &original, ExportSource &exports, bool &changed);
+Bytes encore_present_libraries(Bytes original, ExportSource &exports, bool &changed);
 // Whether the image cannot start without one of these libraries.
 bool encore_requires(const Bytes &original, const std::map<std::string, std::string> &paths);
 // Exported names and re-exported libraries of a Mach-O file (the compat library).

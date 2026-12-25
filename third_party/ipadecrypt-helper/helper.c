@@ -1,7 +1,10 @@
 #include "args.h"
 #include "decrypt.h"
+#include "direct.h"
+#include "inject.h"
 #include "fs.h"
 #include "log.h"
+#include "spawn.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -108,28 +111,6 @@ static int emit_machos_recursive(const char *root, const char *rel) {
 
 // Mach-Os of the main bundle that are still encrypted in the copy. Extensions run on their own and the Watch app
 // cannot be decrypted on a phone, so neither counts.
-static int is_encrypted(const char *path) {
-    struct mach_header_64 h;
-    int fd = open(path, O_RDONLY), found = 0;
-    if (fd < 0) return 0;
-    if (pread(fd, &h, sizeof(h), 0) == (ssize_t)sizeof(h) && h.magic == MH_MAGIC_64 && h.sizeofcmds < (16u << 20)) {
-        char *commands = malloc(h.sizeofcmds ? h.sizeofcmds : 1);
-        if (commands && pread(fd, commands, h.sizeofcmds, sizeof(h)) == (ssize_t)h.sizeofcmds) {
-            uint32_t at = 0;
-            for (uint32_t i = 0; i < h.ncmds && at + sizeof(struct load_command) <= h.sizeofcmds; i++) {
-                const struct load_command *lc = (const void *)(commands + at);
-                if (lc->cmdsize < sizeof(*lc) || at + lc->cmdsize > h.sizeofcmds) break;
-                if (lc->cmd == LC_ENCRYPTION_INFO_64 && lc->cmdsize >= sizeof(struct encryption_info_command_64))
-                    found = ((const struct encryption_info_command_64 *)lc)->cryptid != 0;
-                at += lc->cmdsize;
-            }
-        }
-        free(commands);
-    }
-    close(fd);
-    return found;
-}
-
 static int count_encrypted(const char *dir, int top) {
     DIR *d = opendir(dir);
     if (!d) return 0;
@@ -144,7 +125,7 @@ static int count_encrypted(const char *dir, int top) {
         struct stat st;
         if (lstat(child, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) n += count_encrypted(child, 0);
-        else if (S_ISREG(st.st_mode)) n += is_encrypted(child);
+        else if (S_ISREG(st.st_mode)) n += fs_is_encrypted(child);
     }
     closedir(d);
     return n;
@@ -189,11 +170,16 @@ static int run_decrypt(const decrypt_args_t *a) {
         return 1;
     }
 
-    if (a->bundle_id && a->bundle_id[0]) {
+    // Most phones can do it all like this. A launch, which may fail (the app quits at once on iOS 16, and SpringBoard
+    // may be slow or refuse), is only for what is left.
+    decrypt_direct(a->bundle_src, bundle_dst);
+
+    if (a->bundle_id && a->bundle_id[0] && count_encrypted(bundle_dst, 1)) {
         // A framework's dlopen in the target fails now and then, a different one each time. What is decrypted stays, and
-        // another launch does the rest. Stop after two launches in a row that add nothing.
+        // another launch does the rest. Stop after three launches in a row that add nothing.
         int left = count_encrypted(bundle_dst, 1), idle = 0;
-        for (int launch = 1; launch <= 8 && idle < 2; launch++) {
+        for (int launch = 1; launch <= 40 && idle < 3; launch++) {
+            inject_rotation = launch - 1;
             decrypt_bundle(a->bundle_src, bundle_dst, a->bundle_id);
             int now = count_encrypted(bundle_dst, 1);
             attrs_t at; attrs_init(&at);
@@ -203,6 +189,13 @@ static int run_decrypt(const decrypt_args_t *a) {
             if (!now) break;
             idle = now < left ? 0 : idle + 1;
             left = now;
+        }
+        // On RootHide (issue 16) three launches showed no program to read, while the extensions, which are started and stopped
+        // before their first instruction, always did. That works for the app's own program too.
+        char name[512], program[4096];
+        if (spawn_find_main_name(bundle_dst, name, sizeof(name)) == 0) {
+            snprintf(program, sizeof(program), "%s/%s", bundle_dst, name);
+            if (fs_is_encrypted(program)) decrypt_bundle(a->bundle_src, bundle_dst, NULL);
         }
     }
     if (!a->skip_appex) {

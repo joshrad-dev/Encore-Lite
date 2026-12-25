@@ -11,7 +11,10 @@
 // from the file on disk (dyld has overwritten the chains in memory). A weak
 // import that is still NULL, is not a Swift or Objective-C class symbol, and is
 // not called through a __stubs entry is pointed at a zero-filled block.
+//
+// What the system library (libSystem) lacks are functions, and code asks for them by comparing with NULL. Those stay NULL.
 #include "CompatLibrary.h"
+#include "ChainedImports.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -50,10 +53,12 @@ typedef struct {
     const struct section_64 *got, *stubs, *classrefs;
     const struct segment_command_64 *linkedit;
     const struct linkedit_data_command *fixups;
+    unsigned systemOrdinal;
     bool usesCompat;
 } ImageInfo;
 
 static void scanCommands(const struct mach_header_64 *mh, ImageInfo *info) {
+    unsigned ordinal = 0;
     const struct load_command *lc = (const void *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
         if (lc->cmd == LC_SEGMENT_64) {
@@ -67,9 +72,13 @@ static void scanCommands(const struct mach_header_64 *mh, ImageInfo *info) {
             }
         } else if (lc->cmd == LC_DYLD_CHAINED_FIXUPS) {
             info->fixups = (const void *)lc;
-        } else if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB) {
+        } else if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB || lc->cmd == LC_REEXPORT_DYLIB ||
+                   lc->cmd == LC_LOAD_UPWARD_DYLIB || lc->cmd == LC_LAZY_LOAD_DYLIB) {
             const struct dylib_command *dl = (const void *)lc;
-            if (encoreIsCompatLibrary((const char *)lc + dl->dylib.name.offset)) info->usesCompat = true;
+            const char *name = (const char *)lc + dl->dylib.name.offset;
+            ordinal++;
+            if (!strcmp(name, "/usr/lib/libSystem.B.dylib")) info->systemOrdinal = ordinal;
+            if ((lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_WEAK_DYLIB) && encoreIsCompatLibrary(name)) info->usesCompat = true;
         }
     }
 }
@@ -93,8 +102,7 @@ static void zeroMissingData(const struct mach_header *header, intptr_t slide) {
 
     const char *base = (const char *)(info.linkedit->vmaddr + slide - info.linkedit->fileoff);
     const struct dyld_chained_fixups_header *fh = (const void *)(base + info.fixups->dataoff);
-    if (fh->imports_format != DYLD_CHAINED_IMPORT) return;
-    const struct dyld_chained_import *imports = (const void *)((const char *)fh + fh->imports_offset);
+    if (!chainedImportSize(fh)) return;
     const char *symbols = (const char *)fh + fh->symbols_offset;
 
     Dl_info dl;
@@ -123,8 +131,8 @@ static void zeroMissingData(const struct mach_header *header, intptr_t slide) {
         if (!(raw >> 63) || got[i] || (called && called[i])) continue;  // not a bind, resolved, or a function
         uint32_t ordinal = raw & 0xffffff;
         if (ordinal >= fh->imports_count) continue;
-        struct dyld_chained_import imp = imports[ordinal];
-        if (!imp.weak_import) continue;
+        ChainedImport imp = chainedImport(fh, ordinal);
+        if (!imp.weak_import || (info.systemOrdinal && imp.lib_ordinal == info.systemOrdinal)) continue;
         const char *name = symbols + imp.name_offset;
         if (!strncmp(name, "_OBJC_CLASS_$_", 14)) {
             // The class reference itself: a placeholder class keeps `[X class]` and collections of
@@ -160,8 +168,10 @@ static void zeroMissingData(const struct mach_header *header, intptr_t slide) {
         for (uint64_t i = 0; cok && i < n; i++) {
             if (!(raws[i] >> 63) || refs[i]) continue;
             uint32_t ordinal = raws[i] & 0xffffff;
-            if (ordinal >= fh->imports_count || !imports[ordinal].weak_import) continue;
-            const char *name = symbols + imports[ordinal].name_offset;
+            if (ordinal >= fh->imports_count) continue;
+            ChainedImport imp = chainedImport(fh, ordinal);
+            if (!imp.weak_import) continue;
+            const char *name = symbols + imp.name_offset;
             if (strncmp(name, "_OBJC_CLASS_$_", 14)) continue;
             void *cls = encorePlaceholderClass(name + 14);
             if (!cls) continue;

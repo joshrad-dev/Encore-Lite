@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "../common/ApplicationPath.h"
+#include "ChainedImports.h"
 #include "SectionABI.h"
 
 #define CONTROL "_$s9WidgetKit13ControlCenterC"
@@ -129,7 +130,7 @@ extern void actorAssertion(void) __asm__(ISOLATION);
 typedef struct {
     const struct linkedit_data_command *fixups;
     const struct segment_command_64 *link;
-    const struct section_64 *got, *constants;
+    const struct section_64 *got, *lazy, *constants;    // lazy: a second table, for functions, of older linkers
     unsigned widgetKit, intentUI, marketplaceKit, financeKit, intents, foundation, encore, uiKit, concurrency, swiftUI, network, swiftNetwork;
     unsigned gotSegment;
 } Layout;
@@ -205,14 +206,16 @@ static bool layout(const struct mach_header_64 *mh, Layout *out) {
                 const struct section_64 *records = NULL;
                 for (unsigned n = 0; n < s->nsects; ++n, ++sec) {
                     bool constants = !strncmp(sec->sectname, "__const", 16);
-                    if (!constants && (strncmp(sec->sectname, "__got", 16) ||
+                    const bool lazy = !strncmp(sec->sectname, "__la_symbol_ptr", 16) && (sec->flags & SECTION_TYPE) == S_LAZY_SYMBOL_POINTERS;
+                    if (!constants && !lazy && (strncmp(sec->sectname, "__got", 16) ||
                         (sec->flags & SECTION_TYPE) != S_NON_LAZY_SYMBOL_POINTERS)) continue;
                     if (sec->addr < s->vmaddr || sec->size > s->filesize || sec->size > s->vmsize ||
                         sec->addr - s->vmaddr > s->filesize - sec->size ||
                         sec->addr - s->vmaddr > s->vmsize - sec->size ||
                         sec->offset < s->fileoff || sec->offset - s->fileoff != sec->addr - s->vmaddr) return false;
-                    if (constants) {
-                        records = sec;
+                    if (constants || lazy) {
+                        if (lazy) out->lazy = sec;
+                        else records = sec;
                         continue;
                     }
                     out->got = sec;
@@ -313,9 +316,9 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
     const uint8_t *data = (const uint8_t *)(l.link->vmaddr + slide)
                          + (l.fixups->dataoff - l.link->fileoff);
     const struct dyld_chained_fixups_header *h = (const void *)data;
-    if (h->fixups_version || h->symbols_format || h->imports_format != DYLD_CHAINED_IMPORT ||
+    if (h->fixups_version || h->symbols_format || !chainedImportSize(h) ||
         h->starts_offset > length - 4 || h->imports_offset >= length || h->symbols_offset >= length ||
-        h->imports_count > (length - h->imports_offset) / sizeof(struct dyld_chained_import)) return;
+        h->imports_count > (length - h->imports_offset) / chainedImportSize(h)) return;
     const struct dyld_chained_starts_in_image *starts = (const void *)(data + h->starts_offset);
     size_t remaining = length - h->starts_offset;
     if (l.gotSegment >= starts->seg_count || starts->seg_count > (remaining - 4) / 4) return;
@@ -341,7 +344,6 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
     bool valid = refs && pread(fd, refs, header, 0) == (ssize_t)header && !memcmp(refs, mh, header) &&
         pread(fd, refs, bytes, l.got->offset) == (ssize_t)bytes;
     if (valid) {
-        const struct dyld_chained_import *imports = (const void *)(data + h->imports_offset);
         const char *names = (const char *)data + h->symbols_offset;
         size_t nbytes = length - h->symbols_offset;
         bool ownsStorage = false, usesExpansion = !extension && builtForExpansion(mh);
@@ -349,8 +351,8 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
         // strong two-level reference to this exact provider is sufficient.
         uintptr_t *values = NULL;
         for (size_t j = 0; j < h->imports_count; ++j) {
-            struct dyld_chained_import entry = imports[j];
-            if (entry.name_offset >= nbytes) continue;
+            ChainedImport entry = chainedImport(h, j);
+            if (entry.name_offset >= nbytes || entry.addend) continue;
             if (entry.weak_import && l.constants) {
                 const char *name = names + entry.name_offset;
                 if (!memchr(name, 0, nbytes - entry.name_offset)) continue;
@@ -387,9 +389,10 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
             uintptr_t *newer = calloc(h->imports_count, sizeof(*newer)), *older = calloc(h->imports_count, sizeof(*older));
             bool any = false;
             for (size_t j = 0; newer && older && j < h->imports_count; ++j) {
-                if (imports[j].lib_ordinal != l.swiftUI || imports[j].name_offset >= nbytes) continue;
-                const char *name = names + imports[j].name_offset;
-                if (!memchr(name, 0, nbytes - imports[j].name_offset) || !(older[j] = legacySection(name))) continue;
+                ChainedImport entry = chainedImport(h, j);
+                if (entry.lib_ordinal != l.swiftUI || entry.name_offset >= nbytes || entry.addend) continue;
+                const char *name = names + entry.name_offset;
+                if (!memchr(name, 0, nbytes - entry.name_offset) || !(older[j] = legacySection(name))) continue;
                 newer[j] = expandedSection(name, older[j]);
                 any = true;
             }
@@ -398,12 +401,23 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
             free(older);
         }
         uintptr_t *bridge = NULL;
-        for (size_t i = 0; i < bytes / 8; ++i) {
+        for (size_t n = bytes / 8, i = 0, second = 0; ; ++i) {
+            if (i == n) {
+                if (second++ || !l.lazy) break;
+                bytes = l.lazy->size;
+                slots = (uintptr_t *)(l.lazy->addr + slide);
+                void *more = realloc(refs, bytes ? bytes : 1);
+                if (!more) break;
+                refs = more;
+                if (!bytes || bytes % 8 || ((uintptr_t)slots & 7) || bytes > 1024*1024 || !writable((uintptr_t)slots, bytes) ||
+                    pread(fd, refs, bytes, l.lazy->offset) != (ssize_t)bytes) break;
+                n = bytes / 8;
+                i = 0;
+            }
             if (!refs[i].bind || refs[i].addend || refs[i].reserved ||
                 refs[i].ordinal >= h->imports_count) continue;
-            struct dyld_chained_import ref = imports[refs[i].ordinal];
-            if (!ref.lib_ordinal || ref.lib_ordinal > 240 ||
-                ref.name_offset >= nbytes) continue;
+            ChainedImport ref = chainedImport(h, refs[i].ordinal);
+            if (!ref.lib_ordinal || ref.addend || ref.name_offset >= nbytes) continue;
             const char *name = names + ref.name_offset;
             if (!memchr(name, 0, nbytes - ref.name_offset)) continue;
             if (extension) {
@@ -415,7 +429,8 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
                 continue;
             }
             if (usesExpansion && (ref.lib_ordinal == l.swiftUI ||
-                (ref.lib_ordinal == l.encore && ref.weak_import && !strcmp(name, LEGACY_SECTION SECTION_CREATE)))) {
+                (ref.lib_ordinal == l.encore && ((ref.weak_import && !strcmp(name, LEGACY_SECTION SECTION_CREATE)) ||
+                                                 !strcmp(name, LEGACY_SECTION SECTION_EXPANDED))))) {
                 uintptr_t old = slots[i];
                 uintptr_t section = expandedSection(name, old);
                 if (section) __atomic_compare_exchange_n(slots + i, &old, section, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);

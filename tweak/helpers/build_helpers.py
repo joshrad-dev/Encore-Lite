@@ -37,12 +37,6 @@ def c_library(name, source, header):
     finish(name, header)
 
 
-def section():
-    run(*SWIFT, '-emit-library', '-module-name', 'EncoreSection', HERE / 'Section.swift',
-        '-Xlinker', '-install_name', '-Xlinker', '@rpath/EncoreSection.dylib', '-o', 'EncoreSection.dylib')
-    finish('EncoreSection', 'kSectionLibrary')
-
-
 def gaps():
     with ThreadPoolExecutor() as pool:
         for job in [
@@ -50,7 +44,7 @@ def gaps():
             pool.submit(run, *SWIFT, '-module-name', 'ImagePlayground', '-enable-library-evolution',
                         '-emit-object', SHIMS / 'image-playground/Controller.swift', '-o', 'playground.o'),
             pool.submit(run, *SWIFT, '-wmo', '-module-name', 'EncoreGaps', '-emit-object', SHIMS / 'intents/IndexingKeys.swift',
-                        SHIMS / 'newer/Functions.swift', HERE / 'AsyncErrors.swift', '-o', 'functions.o'),
+                        SHIMS / 'newer/Functions.swift', '-o', 'functions.o'),
             pool.submit(run, 'clang++', '-std=c++17', *TARGET, '-O2', '-D_LIBCPP_DISABLE_AVAILABILITY',
                         '-c', SHIMS / 'newer/MemoryResource.cpp', '-o', 'memory-resource.o'),
             pool.submit(run, 'clang', *TARGET, '-O2', '-Wall', '-Werror', '-c', SHIMS / 'missing/swiftui/Popover.c', '-o', 'popover.o'),
@@ -68,7 +62,7 @@ def build():
     with ThreadPoolExecutor() as pool:
         for job in (pool.submit(c_library, 'EncoreFloatArrays', 'FloatArrays.c', 'kFloatLibrary'),
                     pool.submit(c_library, 'EncoreDiagnose', 'Diagnose.c', 'kDiagnoseLibrary'),
-                    pool.submit(section), pool.submit(gaps)):
+                    pool.submit(gaps)):
             job.result()
     return OUT
 

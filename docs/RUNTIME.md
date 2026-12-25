@@ -480,6 +480,61 @@ Other causes found with real apps:
 - Microsoft Authenticator hangs in about one launch of ten: its own jailbreak check calls `fork()` while other threads load libraries,
   and each side waits for a lock of the other. It is on the list of apps that are left alone. Opening it again helps.
 - Proton Authenticator does not open a store that the ported SwiftData made; a store of its own works.
+- An app with more than 8 MB of import names, or with addends, has its imports in one of two wider formats (`DYLD_CHAINED_IMPORT_ADDEND`,
+  `..._ADDEND64`), not the usual one. The four run-time passes (`WeakAvailability`, `MissingFunctions`, `MissingData`, the Section swap) read
+  the entry through `shims/mobile/ChainedImports.h` instead of assuming the usual format, so they run on these apps too. Before 0.4.4 they
+  stopped at the format check and did nothing, and Glovo's `Section(isExpanded:)` kept iOS 16's three-field layout while its code built the
+  four-field one, which stopped it when the store wall first drew (0.4.4, issue 6). `MissingClasses` already read all three formats.
+
+Found for 0.4.5:
+
+- A list update without changes still ended Grok and Muse on iOS 16.0: 0.4.3 recognized diffable lists by the Objective-C class of the data
+  source, and Swift's is not a subclass of it. `DiffableUpdates.m` asks `_isConnectedToDiffableDataSource` now, the flag UIKit checks itself.
+- `traitCollectionWithTraits:` and `traitCollectionByModifyingTraits:` changed nothing: a placeholder was installed before the real one
+  (`TraitMutations.m`). Shazam got a light color where it had asked for a dark one.
+- A generic struct with a parameter pack and a fixed layout had all fields at offset 0. iOS 16 takes the pack flag for an extra argument and
+  copies over the offsets, which only a completion function writes again (`restoreAfterArguments` in `packs.cpp`; Kiwi.com).
+- An opaque type that is itself generic over a pack was not found: iOS 16 reads its name from the wrong place (`encore_opaque_argument`).
+- `__swiftImmortalRefCount` has its three highest bits equal now. dyld can only save such absolute values for the next launch, and ended
+  Airbnb with "unencodeable absolute symbol value" while saving the old one. The runtime looks at the lower bits only.
+- `URL.path(percentEncoded:)` and, before iOS 16.7, `host(percentEncoded:)` end the app for a URL without that part (`URL.swift`, `forced.txt`).
+- `CNContact: Identifiable` (Beeper), `SHManagedSession` and `BNNSGraph` (Shazam) are stand-ins. The last always fails, as documented for a
+  model that cannot be compiled; Shazam recognizes songs without it.
+- `next(isolation:)` of `AsyncThrowingStream` and throwing task groups threw its error the ordinary way, but its type is generic: the caller
+  reads the error from a place of its own, and ended when a sequence failed (Kiwi.com; `tests/mobile/AsyncErrors.swift`).
+- Rendering attributes of a TextKit 2 text view that changed were not drawn (`RenderingAttributes.m`; Gemini's answers fade in that way, issue 12).
+- An app whose `Section` has the newer layout got iOS 16's initializers for six other ways to make one, which write a field less (issue 14).
+- An app that freezes where it asks for Apple Pay (`canMakePaymentsUsingNetworks:`) waits for iOS's `passd`. In issue 6 that process was
+  stuck itself, the same one for 90 minutes. Restarting the phone helps; nothing here is involved.
+
+Found for 0.4.6:
+
+- A function iOS 16 lacks that returns an array, a set or a dictionary answered with NULL, and the caller read the count from there. It
+  answers with an empty one now (`MissingFunctions.c`, by yxm9264; Claude 1.261223, issue 9).
+- `LAContext` ends the app when asked about a policy it does not know (iOS 18's companion policies). It says "not available" now
+  (`LocalAuthPolicy.m`, by yxm9264; Claude).
+- `os_unfair_lock_lock_with_flags` and the `os_sync_...` functions (`NewerSystem.c`). Unreal Engine takes every lock with the first (Tesla).
+  Other functions the system library lacks stay NULL, which is what code compares with; they were taken for data before (`MissingData.c`).
+- iOS 16 compares the code of a shader with the SHA-256 next to it and ends the app with "Corrupted library". Tesla's shaders were changed
+  after they were compiled. A library that an app has in memory gets the right one, and is converted for iOS 16's compiler like the
+  files are (`MetalVersions.m`, `RetargetMetallib.cpp`).
+- GitHub's programs have `LC_DYLD_INFO` opcodes. The adapter turns them into chained fixups (`tweak/patcher/fixups.cpp`), and three
+  run-time passes look at the second table of functions such programs have (`__la_symbol_ptr`).
+
+Found for 0.4.7:
+
+- Without tweak injection an app cannot load the jailbreak's hook library, and the repairs of the Swift runtime that need it are missing:
+  Muse, VirPulse and Claude end at random places (issue 16, on RootHide with injection off for the app; the same crashes on the test phone with
+  `/private/var/tmp/encore-no-hooks`, which makes `ElleKit.h` find nothing). An app may not change system code itself then. `HookNotice.c` tells
+  `EncoreLaunch`, which explains it if the app is gone within ten seconds.
+- 17 initializers and class methods that iOS 17 and 18 added to UIKit classes of iOS 16 (`NewerInitializers.m`; Stitch Fiddle, issue 20).
+
+Found for 0.4.9:
+
+- HealthKit ends an app that makes a type with a name it does not know: the 19 kinds of data that iOS 17 and 18 added (VirPulse: Time in
+  Daylight and Physical Effort, issue 17). `HealthTypes.m` has stand-ins for them. There is no such data on iOS 16, and an app must not see or
+  change other data in its place: queries for a stand-in match nothing, it is left out of the question for access, and samples of it are not
+  saved. `scripts/test_health_types.sh` checks that on the phone.
 
 What is missing or different: `Section(isExpanded:)` is always open, SwiftData has no iCloud sync or history,
 `SubscriptionStoreView(groupID:)` shows only plans the app has asked for or the person has bought, zoom transitions and the glass of iOS 26 do nothing, text renderers draw plain text, the

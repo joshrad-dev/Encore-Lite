@@ -32,6 +32,12 @@ encore-patch patch <bundle id>     adapt one app now; with --diagnose after it, 
 encore-patch restore <bundle id>   put the App Store files back and leave the app alone
 ```
 
+The control app does the same: tap an app in its list to patch it, to update its patch, to put its App Store files back, or to have it left
+alone ("Don't Patch This App", for one that works on iOS 16 although it asks for a newer version). It leaves a file named after the app in
+`/private/var/tmp/encore-choices`, with `adapt`, `leave`, `discard` or `libraries` in it (or `clean`, `clear-logs`), and launchd starts
+`encore-patch auto`. That says what there is in `status.plist`, what it is doing in `working.plist` and how a request ended in `result.plist`,
+all in its state folder. While `.manual` is in the folder of requests, patched apps are only updated when that is asked for.
+
 The log is `/var/log/encore-patch.log`; originals are in `/var/lib/encore-lite` (rootless: `/var/jb/var/log/encore-patch.log` and
 `/var/root/Library/encore-lite`). Removing the package restores every app it
 adapted.
@@ -57,12 +63,38 @@ an activity (16.2), the Dynamic Island (16.1) and widgets inside `if #available`
 No phone with iOS 16.0 was at hand. The stand-ins ran on iOS 16.7 in place of the system's own: a Live Activity from start to end, and the
 widgets of Muse, Todoist and Duolingo, which gave the same descriptions as with the system's. The path was checked with the shared cache of 16.0.3.
 
+## Apps from TrollStore (0.4.7)
+
+An app for iOS 17 or 18 that something else than the App Store installed is not encrypted and has another signature. It used to be left
+alone (issue 21) and ended at launch. It is adapted now like one from decrypt.day, without the mark: every program is signed again, and
+"Don't Adapt This App" puts the files back as they were installed.
+
+## Decrypting without a launch
+
+Since 0.4.6 the helper (`direct.c`) maps each program of the app as iOS's loader does, asks the kernel to decrypt the mapping
+(`mremap_encrypted`) and writes down what it reads. The app does not run, so nothing depends on catching it. For GitHub's 67 programs the
+result is the same as from a launch, byte for byte. Launching, described next, is only for what is left after that.
+On RootHide the kernel does not allow the mapping (issue 16: "map"). If launching the app does not give its own program either, it is started and
+stopped before its first instruction, as its extensions are.
+
 ## Decrypting an app that does not stay suspended
 
 The decryption has SpringBoard launch the app suspended. On RootHide (iPhone 14 Pro Max, iOS 16.6 beta) the app ran all the same, missed a
 library iOS 16 lacks and was gone after 45 ms, before the helper, which looked every 50 ms, had seen it: no app was ever adapted there.
 Since 0.4.2 the helper watches while SpringBoard starts the app, freezes it at once, and finds dyld in its memory by itself. That is inferred from
 crash reports; it has not run on such a phone. On the iPhone X it gives the same files as before, in a tenth of the time.
+
+The helper leaves out the Apple Watch app inside an app since 0.4.5, and each launch begins with another framework. Some phones give it only
+one or two threads for each launch, and the watch app used them up: Claude, Alexa and Authenticator stayed "still encrypted".
+
+## Large apps
+
+Since 0.4.5 `encore-patch auto` adapts each app in a process of its own and writes every program to disk as soon as it is rewritten. Before,
+it kept all of them in memory (860 MB for Gmail, 290 MB now), and iOS ended it. It began with the same app each time, so that one showed
+"adapting" forever and those after it never got their turn. A run that iOS ends counts as a failed attempt now, and that app goes last.
+
+An app that was updated by a version from 0.3.2 to 0.4.4 on a rootless phone could have our own libraries in its record as files of the app. Once the
+App Store's files were back it could not be adapted again ("cannot write ... encore-lite"). Such entries are ignored now.
 
 ## Changing an app's own pages
 
@@ -90,6 +122,10 @@ So the libraries that need no rewriting are signed again too, decrypted first if
 decrypted, the third attempt leaves it as it is.
 Of a universal library only the arm64 part is kept, which is the one apps load (0.3.3; before it, Grok stopped at launch).
 
+A program whose header would grow beyond 16 KB loads the libraries through `Frameworks/e`, a link to that folder: iOS 16 refuses longer headers on
+some phones with `EBADEXEC` (issue 7). On RootHide a file `_TrollStoreLite` is put beside the app, without which Dopamine's RootHide does not trust
+our signature and the app does not open (issue 10). Both are by yxm9264 (pull request 8), tested by them on an iPhone SE with iOS 16.3.1.
+
 RootHide is the same with the package's files in a folder whose name changes with each jailbreak. The apps note that name beside the
 libraries, and it is written again when it has changed.
 
@@ -103,22 +139,23 @@ package, and other rootless jailbreaks.
 
 ## Libraries inside encore-patch
 
-`encore-patch` carries four small libraries (`tweak/helpers`, `addHelpers` in `main.mm`) and copies those an app needs beside `EncoreApps16`,
-on rootless and RootHide jailbreaks. They supply what `EncoreApps16` of release 0.4.3 lacks or has wrong, for any app:
+`encore-patch` carries three small libraries (`tweak/helpers`, `addHelpers` in `main.mm`) and copies those an app needs beside `EncoreApps16`,
+on rootless and RootHide jailbreaks. They supply what the published `EncoreApps16` lacks or has wrong, for any app. They need release 0.4.5 or later:
 
-- `EncoreFloatArrays`: lists of `Float` that the compiler laid out in the program. The app stopped when it gave one to Objective-C.
-- `EncoreSection`: two initializers of SwiftUI's `Section`, which has four fields for programs built for iOS 17 and later. All uses of `Section`
-  in such a program now go to the type with four fields.
+- `EncoreFloatArrays`: lists that the compiler laid out in the program. The app stopped when it gave one to Objective-C. `StaticArrays.c` did not
+  know `Float`, and since 0.4.5 it finds none at all: `__swiftImmortalRefCount` changed, and it looked for the old value.
 - `EncoreGaps`: functions that apps for iOS 18 call without asking for the version, and which were at address 0: Spotlight keys of App Intents,
-  `ImagePlaygroundViewController`, C++'s `std::pmr` and others. Also popovers and the errors of `AsyncThrowingStream` and throwing task groups, where
-  `EncoreApps16`'s versions crash (the comments in `Popover.c` and `AsyncErrors.swift` say why).
+  `ImagePlaygroundViewController`, C++'s `std::pmr` and others. Also popovers, where `EncoreApps16`'s version crashes (`Popover.c` says why).
 - `EncoreDiagnose`: only with `--diagnose`. After a crash the app's own `Library/Caches/encore-crash.txt` has the registers, the callers and
   the SwiftUI types on the stack, and `encore-stderr.txt` the messages of fatal errors. They can contain what was on the screen, so read them before passing
   them on. Patching the app again without `--diagnose`, after `restore`, takes it out.
 
 The same fixes are in the sources of `EncoreApps16` (`shims/`), where rootful jailbreaks get them once it is built again. That build has not been
 run with them: each changed file compiles, and the rest needs the unpublished inputs. `EncoreGaps` leaves alone what `EncoreApps16` has,
-except for popovers and those errors, which `better` in `addHelpers` lists.
+except for popovers, which `better` in `addHelpers` lists.
+
+`encore_replace_section` gives all programs built for iOS 17 and later the `Section` with four fields. `EncoreApps16` does that at launch, but only
+for a program that names the initializer with `isExpanded`; the others have the four fields compiled in as well.
 
 Goodnotes 7.2.2 (needs iOS 18.6) runs with this on an M1 iPad with iOS 16.1.1 and Dopamine.
 
@@ -133,16 +170,18 @@ python3 tweak/build_patcher.py     build/tweak/patcher/encore-patch-{rootful,roo
 `build.py` packs components that the other build scripts left in `build/`; the version is in `tweak/package/control`.
 
 `build_patcher.py` needs only Xcode and `ldid`. Its result runs from any folder of a phone that has the package, whose libraries and lists it uses:
-`./encore-patch-rootless patch <bundle id>` as root. The installed `encore-patch` of release 0.4.3 then takes the app
-for its own work and leaves it as it is.
+`./encore-patch-rootless patch <bundle id>` as root. The installed `encore-patch` of the same release then takes
+the app for its own work and leaves it as it is.
 
 ## Same result as the Mac
 
 The rewriter is a C++ port of `scripts/rewrite_app.py` and `scripts/modern/retarget_metallib.py`. A change to one has to be made in
-the other, and these have to pass. Not ported to `rewrite_app.py` yet: `encore_simplify_imports`, `kSamePlace` and `addHelpers`. So `parity_macho.py`
-is expected to differ for programs with one of the larger import formats, and `embed_macho.py` for apps that get one of the libraries above.
+the other, and these have to pass. Not ported to `rewrite_app.py` yet: `addHelpers`. So `embed_macho.py` is expected to
+differ for apps that get one of the libraries above.
 
-
+- `tweak/tests/run_all.py --old PACKAGE.deb`: all of these at once.
+- `tweak/tests/classic_fixups.py FOLDER`: programs in the older `LC_DYLD_INFO` format have the same pointers after the conversion, as Apple's
+  `dyld_info` reads them.
 - `tweak/tests/relocate.py`: the paths of the libraries that are not in `/System` on rootful jailbreaks.
 - `tweak/tests/waiting.py`: which apps `EncoreLaunch` holds back.
 - `tweak/tests/parity_metallib.py`: every shader library, byte for byte.

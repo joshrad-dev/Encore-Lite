@@ -25,7 +25,9 @@ typedef struct { const void *value; size_t state; } MetadataResponse;
 
 extern const char encoreStaticArrayMeta[] __asm__("_$ss20__StaticArrayStorageCN");
 
-enum { kImmortalRefcountHigh = 0x80000004, kHeaderWords = 4 };
+enum { kHeaderWords = 4 };
+// The upper half of __swiftImmortalRefCount (scripts/build_missing.py), of this release and of those up to 0.4.4.
+static bool isImmortal(uint64_t refcount) { return refcount >> 32 == 0xe0000004 || refcount >> 32 == 0x80000004; }
 
 static const void *typedStorage(const void *elementMetadata) {
     static MetadataResponse (*getGeneric)(size_t, const void *const *, const void *);
@@ -108,7 +110,7 @@ static void retypeSection(uint64_t *words, size_t nwords, const void *meta[kKind
     for (size_t i = 0; i + kHeaderWords <= nwords; i++) {
         if (words[i] != (uint64_t)(uintptr_t)encoreStaticArrayMeta) continue;
         uint64_t refcount = words[i + 1], count = words[i + 2], capacity = words[i + 3] >> 1;
-        if ((refcount >> 32) != kImmortalRefcountHigh || count == 0 || count > capacity || capacity > (1u << 24)) continue;
+        if (!isImmortal(refcount) || count == 0 || count > capacity || capacity > (1u << 24)) continue;
         const uint64_t *elements = words + i + kHeaderWords;
         ElementKind kind = kUnknown;
         if (i + kHeaderWords + count * 2 <= nwords && isStringArray(elements, count)) kind = kString;

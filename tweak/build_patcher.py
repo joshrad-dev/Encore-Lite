@@ -16,7 +16,7 @@ import build_helpers  # noqa: E402
 PATCHER = HERE / 'patcher'
 OUT = HERE.parent / 'build/tweak/patcher'
 FLAGS = ['-std=c++17', '-fobjc-arc', '-O2', '-Wall', '-Werror', '-Wno-missing-field-initializers', '-framework', 'Foundation', '-I', build_helpers.OUT,
-         *(PATCHER / n for n in ('metallib.cpp', 'rewrite.cpp', 'exports.cpp', 'main.mm'))]
+         *(PATCHER / n for n in ('metallib.cpp', 'fixups.cpp', 'rewrite.cpp', 'exports.cpp', 'main.mm'))]
 
 
 def run(*args):
