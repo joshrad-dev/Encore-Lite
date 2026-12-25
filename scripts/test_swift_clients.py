@@ -31,8 +31,10 @@ CLIENTS = {'control-widget': 'widgets/ControlWidget.swift',
            'observed': 'mobile/ObservedUpdates.swift',
            'visibility': 'mobile/ScrollVisibility.swift',
            'scroll': 'mobile/ScrollUpdates.swift', 'animation': 'mobile/AnimationCompletion.swift', 'scene': 'mobile/SceneChanges.swift', 'traits': 'mobile/TraitChanges.swift',
+           'older-section': 'mobile/OlderSection.swift',
            'section': 'mobile/ExpandedSection.swift', 'encore-section': 'mobile/ExpandedSection.swift',
            'async-errors': 'mobile/AsyncErrors.swift', 'sort-paths': 'mobile/SortPaths.swift',
+           'url-parts': 'mobile/URLParts.swift', 'system-url-parts': 'mobile/URLParts.swift',
            'plots': 'mobile/Plots.swift', 'shortcuts': 'intents/Shortcuts.swift'}
 
 
@@ -44,8 +46,10 @@ def build(work, name, sdk, symbols, link):
     obj, tbd, binary = [work / (name + ext) for ext in ('.o', '.tbd', '')]
     cc = ['swiftc', '-sdk', sdk, '-target', 'arm64-apple-ios18.0-macabi', '-target-cpu', 'apple-a11',
           '-no-stdlib-rpath']
+    if name == 'older-section':
+        cc[cc.index('arm64-apple-ios18.0-macabi')] = 'arm64-apple-ios16.3-macabi'
     if name in ('control-widget', 'hosting-layout', 'update-link', 'controls', 'weak-controls', 'intent-widget', 'lazy-lifetime', 'anchors', 'observed', 'visibility', 'scroll', 'animation', 'scene', 'traits', 'section',
-                'encore-section', 'weak-configuration', 'plots'):
+                'encore-section', 'older-section', 'weak-configuration', 'plots'):
         support = sdk / 'System/iOSSupport'
         cc += ['-F', support / 'System/Library/Frameworks', '-I', support / 'usr/include']
     if name == 'weak-configuration':
@@ -76,6 +80,8 @@ def build(work, name, sdk, symbols, link):
         cc += ['-I', work]
     if name == 'weak-controls':
         cc += ['-D', 'WEAK_CONTROLS']
+    if name == 'system-url-parts':
+        cc += ['-D', 'SYSTEM_PARTS']
     if name in ('update-link', 'hosting-layout'):
         sp.run(['clang', '-target', 'arm64-apple-ios18.0-macabi', '-isysroot', sdk,
                 '-F', support / 'System/Library/Frameworks', '-I', support / 'usr/include',
@@ -110,6 +116,11 @@ def build(work, name, sdk, symbols, link):
         if not any('8LinePlotV' in s for s in selected) or not any('8AreaPlotV' in s for s in selected):
             raise ValueError('Expected both plots')
         cc += ['-Xlinker', '-weak_framework', '-Xlinker', 'Charts']
+    if name == 'url-parts':
+        # iOS 16 has these; forced.txt gives apps ours. The other client asks the system the same (iOS 16.7, or it ends).
+        selected |= imports & set((ROOT / 'shims/mobile/forced.txt').read_text().split())
+        if len([s for s in selected if '10Foundation3URLV' in s and '14percentEncoded' in s]) != 6:
+            raise ValueError('Expected the six parts of a URL')
     if name == 'finance':
         prefix = '_$s10FinanceKit0A5StoreC'
         selected = {prefix + s for s in ('Ma', '8DataTypeOMa', '8DataTypeO09financialD0yA2EmFWC',
@@ -185,6 +196,12 @@ def build(work, name, sdk, symbols, link):
                 raise ValueError('Missing SDK binding for ' + api)
     if name == 'split-arrays':
         selected.remove(BRIDGE)
+        cc += ['-Xlinker', '-no_data_const']
+    if name == 'older-section':
+        # Section itself stays SwiftUI's; only the version query is ours.
+        selected = {s for s in imports if '_stdlib_is' in s and 'VariantVersion' in s or 'isVariantOSVersion' in s}
+        if not selected or not any('7SectionV6create10isExpanded' in s for s in imports):
+            raise ValueError('Expected a version check and the newer initializer')
         cc += ['-Xlinker', '-no_data_const']
     if name in ('section', 'encore-section'):
         # Use the existing variant-version adapter for Catalyst's SDK

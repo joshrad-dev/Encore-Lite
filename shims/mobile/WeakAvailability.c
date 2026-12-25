@@ -133,6 +133,7 @@ typedef struct {
     const struct section_64 *got, *lazy, *constants;    // lazy: a second table, for functions, of older linkers
     unsigned widgetKit, intentUI, marketplaceKit, financeKit, intents, foundation, encore, uiKit, concurrency, swiftUI, network, swiftNetwork;
     unsigned gotSegment;
+    uint32_t minimum;           // the iOS the program was built for, as 0xMMMMmmpp
 } Layout;
 
 static uintptr_t widgetReference(const Layout *layout, unsigned provider, const char *name) {
@@ -193,6 +194,8 @@ static bool layout(const struct mach_header_64 *mh, Layout *out) {
                 out->swiftUI = ordinal;
             if (matches(lib, "/usr/lib/swift/libswift_Concurrency.dylib"))
                 out->concurrency = ordinal;
+        } else if (lc->cmd == LC_BUILD_VERSION && lc->cmdsize >= sizeof(struct build_version_command)) {
+            out->minimum = ((const struct build_version_command *)p)->minos;
         } else if (lc->cmd == LC_DYLD_CHAINED_FIXUPS && lc->cmdsize >= sizeof(*out->fixups)) {
             out->fixups = (const void *)p;
         } else if (lc->cmd == LC_SEGMENT_64) {
@@ -296,17 +299,6 @@ static void supplyConstants(int fd, const struct mach_header_64 *mh, intptr_t sl
     }
 }
 
-// Code built for iOS 17 or later has the four fields of its Section compiled in, whether or not it uses the expansion initializer.
-static bool builtForExpansion(const struct mach_header_64 *mh) {
-    const uint8_t *at = (const uint8_t *)(mh + 1);
-    for (uint32_t i = 0; i < mh->ncmds; ++i) {
-        const struct load_command *lc = (const void *)at;
-        if (lc->cmd == LC_BUILD_VERSION) return ((const struct build_version_command *)lc)->minos >= 17 << 16;
-        at += lc->cmdsize;
-    }
-    return false;
-}
-
 static void supplyAvailability(const struct mach_header_64 *mh, const char *path, intptr_t slide, bool extension) {
     Layout l = {};
     if (!layout(mh, &l) || (extension && !l.widgetKit)) return;
@@ -346,7 +338,10 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
     if (valid) {
         const char *names = (const char *)data + h->symbols_offset;
         size_t nbytes = length - h->symbols_offset;
-        bool ownsStorage = false, usesExpansion = !extension && builtForExpansion(mh);
+        bool ownsStorage = false;
+        // Code built for iOS 17 or later has the four fields of its Section compiled in, whether or not it names the expansion initializer.
+        // Code built for an earlier iOS asks for the version itself and has the three fields of iOS 16 here (Instagram).
+        const bool usesExpansion = !extension && l.minimum >= 0x110000;
         // Literal array metadata lives in __const, outside the GOT. A
         // strong two-level reference to this exact provider is sufficient.
         uintptr_t *values = NULL;
@@ -366,12 +361,6 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
                 }
             }
             if (extension) continue;
-            const char create[] = LEGACY_SECTION SECTION_CREATE;
-            // A weak initializer can still name SwiftUI, or already name
-            // Encore when the client links the compatibility provider.
-            if (entry.weak_import && (entry.lib_ordinal == l.swiftUI || entry.lib_ordinal == l.encore) &&
-                sizeof(create) <= nbytes - entry.name_offset &&
-                !memcmp(names + entry.name_offset, create, sizeof(create))) usesExpansion = true;
             if (entry.lib_ordinal != l.encore || entry.weak_import) continue;
             const char storage[] = "_$ss20__StaticArrayStorageCN";
             if (sizeof(storage) <= nbytes - entry.name_offset &&
