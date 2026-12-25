@@ -77,6 +77,19 @@ const std::map<std::string, std::string> kRenamed = {
     {"_$s7SwiftUI5ImageV10systemName13variableValueACSS_SdSgtcfC", "_$encoreImageSystemVariable"},
     {"__availability_version_check", "_encore_availability_check"},
 };
+// Places for widgets that the compat library does not know, and one it does. They are only named to say where a widget is not wanted,
+// which iOS 16 does not ask.
+const std::map<std::string, std::string> kSamePlace = {
+    {"_$s9WidgetKit0A8LocationV10lockScreenACvgZ", "_$s9WidgetKit0A8LocationV10homeScreenACvgZ"},
+    {"_$s9WidgetKit0A8LocationV7standByACvgZ", "_$s9WidgetKit0A8LocationV7carPlayACvgZ"},
+};
+// SwiftUI.Section got a fourth field in iOS 17. The compat library has a type with that layout under a name of the same length.
+const std::string kSection = "_$s7SwiftUI7SectionV", kNewSection = "_$s7EncoreX7SectionV";
+const char *const kSectionType[] = {"Ma", "Mn", "yxq_q0_GAA4ViewA2aERzAaER_AaER0_rlMc", "A2A4ViewRzAaDR_AA05EmptyD0VRs0_rlE6header7contentACyxq_AFGx_q_yXEtcfC"};
+const char *const kSectionCreate = "6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ";
+// What the compat library has no counterpart of (EncoreSection.dylib).
+const char *const kSectionMore[] = {"A2A4ViewRzAaDR_AaDR0_rlE6header6footer7contentACyxq_q0_Gx_q0_q_yXEtcfC",
+                                    "A2A9EmptyViewVRszAA0E0R_AaFR0_rlE6footer7contentACyAEq_q0_Gq0__q_yXEtcfC"};
 
 // swift-perception as a framework: it has to choose Observation like the app, which was built for iOS 17 without asking.
 const std::set<std::string> kPerception = {"Perception", "PerceptionCore"};
@@ -158,6 +171,171 @@ void stubUse(const Bytes &d, std::set<uint32_t> &only, std::set<uint32_t> &used)
 
 } // namespace
 
+// The compat library reads an app's imports when it starts, and only knows the smallest of the three formats. Linkers use the largest
+// one for a program with a few imports that have a large addend, as Goodnotes, which then got none of what is supplied at launch.
+// The table is written again in the small format where nothing is lost by it. Otherwise nothing changes, and this is false.
+bool encore_simplify_imports(Bytes &d) {
+    uint64_t fixups = 0, base = 0, symtab = 0; bool based = false;
+    struct Segment { uint64_t address, offset, size; }; std::vector<Segment> segments;
+    eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) {
+        if (cmd == LC_CHAINED) fixups = load<uint32_t>(d, at + 8);
+        else if (cmd == LC_SYMBOLS) symtab = at;
+        else if (cmd == LC_SEGMENT) {
+            segments.push_back({load<uint64_t>(d, at + 24), load<uint64_t>(d, at + 40), load<uint64_t>(d, at + 48)});
+            if (!based && !segments.back().offset && segments.back().size) { base = segments.back().address; based = true; }
+        }
+    });
+    if (!fixups || !based) return false;
+    const uint32_t startsAt = load<uint32_t>(d, fixups + 4), importsAt = load<uint32_t>(d, fixups + 8), namesAt = load<uint32_t>(d, fixups + 12);
+    const uint32_t count = load<uint32_t>(d, fixups + 16), format = load<uint32_t>(d, fixups + 20);
+    if (format != 2 && format != 3) return false;
+    const uint64_t size = format == 3 ? 16 : 8, table = fixups + importsAt;
+    if (importsAt + count * size > namesAt || table + count * size > d.size()) return false;
+
+    std::vector<uint32_t> small(count); std::map<uint32_t, uint64_t> addends;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint64_t at = table + i * size; uint32_t library, weak; uint64_t name, addend;
+        if (format == 3) {
+            uint64_t v = load<uint64_t>(d, at); library = v & 0xFFFF; weak = v >> 16 & 1; name = v >> 32; addend = load<uint64_t>(d, at + 8);
+            if (library > 0xF0 && library < 0xFFF0) return false;       // the highest ones are special: -1, -2, -3
+        } else {
+            uint32_t v = load<uint32_t>(d, at); library = v & 0xFF; weak = v >> 8 & 1; name = v >> 9;
+            addend = (uint64_t)(int64_t)load<int32_t>(d, at + 4);
+        }
+        if (name >> 23) return false;
+        small[i] = (library & 0xFF) | weak << 8 | (uint32_t)name << 9;
+        if (addend) addends[i] = addend;
+    }
+
+    // An addend moves to the places that use it. They have room for up to 255. The names of C++ types have a mark in their highest
+    // bit; the program has these names itself, so such a place can point there, and a pointer has room for that byte.
+    std::vector<std::pair<uint64_t, uint64_t>> places;
+    if (!addends.empty()) {
+        std::map<std::string, uint64_t> own;
+        for (auto &a : addends) if (!(a.second << 8)) own[cstring(d, fixups + namesAt + (small[a.first] >> 9))] = 0;
+        if (!own.empty() && symtab) {
+            const uint64_t list = load<uint32_t>(d, symtab + 8), strings = load<uint32_t>(d, symtab + 16);
+            for (uint32_t i = 0, n = load<uint32_t>(d, symtab + 12); i < n; i++) {
+                const uint64_t s = list + (uint64_t)i * 16; const uint8_t type = load<uint8_t>(d, s + 4);
+                if ((type & 0xe0) || (type & 0x10) || !(type & 1) || (type & 0x0e) != 0x0e) continue;
+                const uint64_t name = strings + load<uint32_t>(d, s);
+                if (name + 6 > d.size() || memcmp(d.data() + name, "__ZTS", 5)) continue;
+                auto it = own.find(cstring(d, name));
+                if (it != own.end()) it->second = load<uint64_t>(d, s + 8);
+            }
+        }
+        const uint64_t starts = fixups + startsAt;
+        for (uint32_t i = 0, n = load<uint32_t>(d, starts); i < n; i++) {
+            const uint32_t info = load<uint32_t>(d, starts + 4 + (uint64_t)i * 4);
+            if (!info) continue;
+            if (i >= segments.size()) return false;
+            const uint64_t at = starts + info; const uint16_t page = load<uint16_t>(d, at + 4), kind = load<uint16_t>(d, at + 6);
+            if (kind != 2 && kind != 6) return false;                   // DYLD_CHAINED_PTR_64, DYLD_CHAINED_PTR_64_OFFSET
+            for (uint32_t p = 0, pages = load<uint16_t>(d, at + 20); p < pages; p++) {
+                const uint16_t first = load<uint16_t>(d, at + 22 + (uint64_t)p * 2);
+                if (first == 0xFFFF) continue;
+                if (first & 0x8000) return false;
+                for (uint64_t slot = segments[i].offset + (uint64_t)p * page + first;;) {
+                    const uint64_t v = load<uint64_t>(d, slot), next = v >> 51 & 0xFFF;
+                    if (auto it = v >> 63 ? addends.find(v & 0xFFFFFF) : addends.end(); it != addends.end()) {
+                        const uint64_t sum = it->second + (v >> 24 & 0xFF);
+                        if (sum <= 0xFF) places.push_back({slot, (v & ~0xFF000000ULL) | sum << 24});
+                        else {
+                            auto name = own.find(cstring(d, fixups + namesAt + (small[it->first] >> 9)));
+                            if (sum << 8 || name == own.end() || name->second < base) return false;
+                            const uint64_t target = kind == 6 ? name->second - base : name->second;
+                            if (target >> 36) return false;
+                            places.push_back({slot, target | sum >> 56 << 36 | next << 51});
+                        }
+                    }
+                    if (!next) break;
+                    slot += next * 4;
+                }
+            }
+        }
+    }
+    for (auto &p : places) store<uint64_t>(d, p.first, p.second);
+    memset(d.data() + table, 0, count * size);
+    for (uint32_t i = 0; i < count; i++) store<uint32_t>(d, table + (uint64_t)i * 4, small[i]);
+    store<uint32_t>(d, fixups + 20, 1);
+    return true;
+}
+
+// Code built for iOS 17 and later has the four fields of its Section compiled in, and stops when the system's type has another size.
+// All of an image's uses have to name the same type. This is decided here, where every one of them is known.
+bool encore_replace_section(Bytes &d, const std::unordered_set<std::string> &compatExports, const std::string &compatLeaf,
+                            const std::string &more, bool &usesMore) {
+    ImportTable t = encore_parse_imports(d); uint32_t minimum = 0, compat = 0;
+    eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) {
+        if (cmd == 0x32) minimum = load<uint32_t>(d, at + 12);          // LC_BUILD_VERSION
+        else if (cmd == 0x25) minimum = load<uint32_t>(d, at + 8);      // LC_VERSION_MIN_IPHONEOS
+    });
+    for (size_t i = 0; i < t.libraries.size(); i++) {
+        if (encore_library_leaf(t.libraries[i]) == compatLeaf) compat = (uint32_t)i + 1;
+        if (t.libraries[i] == more) usesMore = true;                    // by an earlier run
+    }
+    if (minimum < 17 << 16 || !compat) return false;
+    for (const char *s : kSectionType) if (!compatExports.count(kNewSection + s)) return false;
+    std::vector<std::pair<Import *, bool>> uses; bool needs = false;
+    for (auto &e : t.entries) {
+        if (!starts(e.name, kSection.c_str())) continue;
+        const std::string rest = e.name.substr(kSection.size()); bool known = rest == kSectionCreate, extra = false;
+        for (const char *s : kSectionType) known |= rest == s;
+        for (const char *s : kSectionMore) extra |= rest == s;
+        if (extra && compatExports.count(kNewSection + rest)) { known = true; extra = false; }
+        if (!known && !extra) continue;
+        uses.push_back({&e, extra}); needs |= extra;
+        for (auto &o : t.entries) if (o.nameOffset > e.nameOffset && o.nameOffset <= e.nameOffset + e.name.size()) return false;
+    }
+    if (uses.empty()) return false;
+    uint32_t library = 0;
+    if (needs) {
+        Bytes with = encore_add_weak_library(d, more);
+        ImportTable now = encore_parse_imports(with);
+        for (size_t i = 0; i < now.libraries.size(); i++) if (now.libraries[i] == more) library = (uint32_t)i + 1;
+        if (!library || (library > 0xF0 && t.entries[0].format != 3)) return false;
+        d = std::move(with); usesMore = true;
+    }
+    for (auto &u : uses) {
+        memcpy(d.data() + u.first->nameOffset, kNewSection.data(), kNewSection.size());
+        setOrdinal(d, *u.first, u.second ? library : compat);
+    }
+    return true;
+}
+
+// An import with nothing behind it is an address of 0. Apps ask before they use what is newer than their own minimum, but not for the rest,
+// so a call to that has to arrive somewhere. `present`: what the other embedded libraries have. `better`: of these, what `path` has to replace.
+int encore_fill_gaps(Bytes &d, const std::unordered_set<std::string> &offered, const std::unordered_set<std::string> &present,
+                     const std::unordered_set<std::string> &better, const std::string &path, ExportSource &sys, bool &uses) {
+    static const std::string newer = "$NEWLAPACK";
+    ImportTable t = encore_parse_imports(d); std::vector<Import *> ours; int filled = 0;
+    for (auto &l : t.libraries) uses |= l == path;           // by an earlier run
+    for (auto &e : t.entries) {
+        if (e.library.empty() || e.library == path) continue;
+        if (better.count(e.name) && offered.count(e.name)) { ours.push_back(&e); continue; }
+        if (present.count(e.name)) continue;
+        const bool system = isSystem(e.library), listed = system && sys.listed(e.library);
+        if (listed ? sys.has(e.library, e.name) : !e.weak) continue;
+        if (offered.count(e.name)) { ours.push_back(&e); continue; }
+        if (!system || !ends(e.name, newer.c_str())) continue;
+        const std::string base = e.name.substr(0, e.name.size() - newer.size());
+        const std::string old = sys.has(e.library, base + "_") ? base + "_" : sys.has(e.library, base) ? base : "";
+        bool shared = old.empty();                           // a name can be the end of another one
+        for (auto &o : t.entries) shared |= o.nameOffset > e.nameOffset && o.nameOffset <= e.nameOffset + e.name.size();
+        for (auto &o : t.entries) shared |= o.nameOffset < e.nameOffset && o.nameOffset + o.name.size() >= e.nameOffset;
+        if (shared) continue;
+        memset(d.data() + e.nameOffset, 0, e.name.size()); memcpy(d.data() + e.nameOffset, old.data(), old.size()); filled++;
+    }
+    if (ours.empty()) return filled;
+    Bytes with = encore_add_weak_library(d, path);
+    ImportTable now = encore_parse_imports(with); uint32_t library = 0;
+    for (size_t i = 0; i < now.libraries.size(); i++) if (now.libraries[i] == path) library = (uint32_t)i + 1;
+    if (!library || (library > 0xF0 && t.entries[0].format != 3)) return filled;
+    d = std::move(with); uses = true;
+    for (auto *e : ours) { setOrdinal(d, *e, library); if (!e->weak) setWeak(d, *e, true); filled++; }
+    return filled;
+}
+
 std::string encore_library_leaf(const std::string &path) {
     std::string b = path.substr(path.rfind('/') + 1);
     if (ends(b, ".dylib")) { b.resize(b.size() - 6); b = b.substr(0, b.find('.')); }
@@ -218,10 +396,12 @@ void encore_read_library(const Bytes &d, std::unordered_set<std::string> &export
 
 Bytes encore_rewrite_macho(const Bytes &original, const RewriteSettings &S, const Findings &found, ExportSource &sys, bool widget,
                            RewriteReport &report) {
-    ImportTable info = encore_parse_imports(original);
-    const std::vector<std::string> libs = info.libraries;
+    encore_parse_imports(original);                          // whether it can be rewritten at all
     if (encore_is_encrypted(original)) fail("still encrypted");
     Bytes data = original;
+    report.simplified = encore_simplify_imports(data);
+    ImportTable info = encore_parse_imports(data);
+    const std::vector<std::string> libs = info.libraries;
     const uint32_t ncmds = load<uint32_t>(data, 16), sizeofcmds = load<uint32_t>(data, 20);
 
     auto inExports = [&](const std::string &n) { return S.compatExports.count(n) != 0; };
@@ -331,7 +511,10 @@ Bytes encore_rewrite_macho(const Bytes &original, const RewriteSettings &S, cons
     eachCommand(original, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == LC_ID) own = encore_library_leaf(cstring(original, at + load<uint32_t>(original, at + 8))); });
     for (auto &e : info.entries) {
         auto it = kRenamed.find(e.name);
-        if (it == kRenamed.end()) continue;
+        if (it == kRenamed.end()) {
+            it = kSamePlace.find(e.name);
+            if (it == kSamePlace.end() || inExports(e.name)) continue;
+        }
         std::string replacement = it->second;
         // An app on iOS 16's SwiftUI told that its minimum is available would reach newer SwiftUI that is not there.
         if (e.name == "__availability_version_check" && !widget) {
@@ -458,6 +641,28 @@ Bytes encore_move_libraries(const Bytes &original, const std::map<std::string, s
     memcpy(data.data() + 32, commands.data(), commands.size());
     store<uint32_t>(data, 20, (uint32_t)commands.size());
     moved.insert(found.begin(), found.end());
+    return data;
+}
+
+Bytes encore_add_weak_library(const Bytes &original, const std::string &path) {
+    if (load<uint32_t>(original, 0) != MAGIC) fail("not a thin arm64 Mach-O");
+    const uint64_t end = 32 + (uint64_t)load<uint32_t>(original, 20);
+    uint64_t firstData = original.size(); bool there = false;
+    eachCommand(original, [&](uint32_t cmd, uint32_t, uint64_t at) {
+        if (isLoad(cmd)) there |= cstring(original, at + load<uint32_t>(original, at + 8)) == path;
+        if (cmd != LC_SEGMENT) return;
+        auto note = [&](uint64_t offset) { if (offset) firstData = std::min(firstData, offset); };
+        note(load<uint64_t>(original, at + 40));
+        for (uint32_t i = 0, n = load<uint32_t>(original, at + 64); i < n; i++) note(load<uint32_t>(original, at + 72 + (uint64_t)i * 80 + 48));
+    });
+    if (there) return original;
+    const uint32_t size = (uint32_t)((24 + path.size() + 1 + 7) & ~7ULL);
+    if (end + size > firstData) fail("no header room for another library");
+    Bytes data = original;
+    memset(data.data() + end, 0, size);
+    store<uint32_t>(data, end, LC_WEAK); store<uint32_t>(data, end + 4, size); store<uint32_t>(data, end + 8, 24);
+    memcpy(data.data() + end + 24, path.data(), path.size());
+    store<uint32_t>(data, 16, load<uint32_t>(original, 16) + 1); store<uint32_t>(data, 20, (uint32_t)(end - 32) + size);
     return data;
 }
 

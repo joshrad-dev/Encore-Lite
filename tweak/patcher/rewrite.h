@@ -44,7 +44,7 @@ struct RewriteSettings {
     std::unordered_set<std::string> catalog;                 // "leaf\tsymbol"
 };
 
-struct RewriteReport { int redirected = 0, weakened = 0, standIns = 0; bool addedLibrary = false; };
+struct RewriteReport { int redirected = 0, weakened = 0, standIns = 0; bool addedLibrary = false, simplified = false; };
 
 using Bytes = std::vector<uint8_t>;
 
@@ -62,6 +62,18 @@ bool encore_needs_rewrite(const Bytes &original, const RewriteSettings &settings
 // Point the image's loads of the libraries in `paths` (install name -> path to load instead) there. The order of the libraries, and
 // so every import, stays the same. Adds what it moved to `moved`. Throws std::runtime_error when the header has no room.
 Bytes encore_move_libraries(const Bytes &original, const std::map<std::string, std::string> &paths, std::set<std::string> &moved);
+// Adds a weak load of one more library after the others, so every import stays the same. Throws when the header has no room.
+Bytes encore_add_weak_library(const Bytes &original, const std::string &path);
+// Writes the import table in the only format the compat library reads at launch. False, and unchanged, if it is or cannot be.
+bool encore_simplify_imports(Bytes &data);
+// Gives an image built for iOS 17 or later the compat library's Section, all of it, or leaves the image as it is (false). `more`: the
+// path of the library with the initializers the compat library lacks; `usesMore` is set if the image loads it. Throws like the above.
+bool encore_replace_section(Bytes &data, const std::unordered_set<std::string> &compatExports, const std::string &compatLeaf,
+                            const std::string &more, bool &usesMore);
+// Gives an image what an app's own minimum lets it use without asking, and this system lacks: `offered`, the names that the library at `path`
+// has, and Accelerate's functions under the name they had before iOS 16.4. Returns how many. `uses` is set if the image loads the library.
+int encore_fill_gaps(Bytes &data, const std::unordered_set<std::string> &offered, const std::unordered_set<std::string> &present,
+                     const std::unordered_set<std::string> &better, const std::string &path, ExportSource &exports, bool &uses);
 // Where this system has a library it does not have at the path apps name, or that path itself.
 std::string encore_present_path(const std::string &path, ExportSource &exports);
 // The image with those paths in its load commands. `changed`: it names such a library.

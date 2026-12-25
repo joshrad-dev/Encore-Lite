@@ -28,7 +28,7 @@ letting it crash. Apps that were restored, or could not be adapted, are not held
 
 ```
 encore-patch list                  what is installed, and its state
-encore-patch patch <bundle id>     adapt one app now
+encore-patch patch <bundle id>     adapt one app now; with --diagnose after it, the app describes its crashes
 encore-patch restore <bundle id>   put the App Store files back and leave the app alone
 ```
 
@@ -101,19 +101,47 @@ package, and other rootless jailbreaks.
 - Apps adapted on a rootful jailbreak do not open after the same phone is started rootless, because their library is not there. iOS may
   show them with a cloud. They are not gone: they need the rootful jailbreak again.
 
+## Libraries inside encore-patch
+
+`encore-patch` carries four small libraries (`tweak/helpers`, `addHelpers` in `main.mm`) and copies those an app needs beside `EncoreApps16`,
+on rootless and RootHide jailbreaks. They supply what `EncoreApps16` of release 0.4.3 lacks or has wrong, for any app:
+
+- `EncoreFloatArrays`: lists of `Float` that the compiler laid out in the program. The app stopped when it gave one to Objective-C.
+- `EncoreSection`: two initializers of SwiftUI's `Section`, which has four fields for programs built for iOS 17 and later. All uses of `Section`
+  in such a program now go to the type with four fields.
+- `EncoreGaps`: functions that apps for iOS 18 call without asking for the version, and which were at address 0: Spotlight keys of App Intents,
+  `ImagePlaygroundViewController`, C++'s `std::pmr` and others. Also popovers and the errors of `AsyncThrowingStream` and throwing task groups, where
+  `EncoreApps16`'s versions crash (the comments in `Popover.c` and `AsyncErrors.swift` say why).
+- `EncoreDiagnose`: only with `--diagnose`. After a crash the app's own `Library/Caches/encore-crash.txt` has the registers, the callers and
+  the SwiftUI types on the stack, and `encore-stderr.txt` the messages of fatal errors. They can contain what was on the screen, so read them before passing
+  them on. Patching the app again without `--diagnose`, after `restore`, takes it out.
+
+The same fixes are in the sources of `EncoreApps16` (`shims/`), where rootful jailbreaks get them once it is built again. That build has not been
+run with them: each changed file compiles, and the rest needs the unpublished inputs. `EncoreGaps` leaves alone what `EncoreApps16` has,
+except for popovers and those errors, which `better` in `addHelpers` lists.
+
+Goodnotes 7.2.2 (needs iOS 18.6) runs with this on an M1 iPad with iOS 16.1.1 and Dopamine.
+
 ## Building it
 
 ```
 python3 tweak/build.py             build/tweak/dev.px86.encore-lite_<version>_{iphoneos-arm,iphoneos-arm64,iphoneos-arm64e}.deb
 python3 tweak/repo.py              build/tweak/repo, to copy to the web server
+python3 tweak/build_patcher.py     build/tweak/patcher/encore-patch-{rootful,rootless,roothide}, encore-patch alone
 ```
 
-This packs components that the other build scripts left in `build/`; the version is in `tweak/package/control`.
+`build.py` packs components that the other build scripts left in `build/`; the version is in `tweak/package/control`.
+
+`build_patcher.py` needs only Xcode and `ldid`. Its result runs from any folder of a phone that has the package, whose libraries and lists it uses:
+`./encore-patch-rootless patch <bundle id>` as root. The installed `encore-patch` of release 0.4.3 then takes the app
+for its own work and leaves it as it is.
 
 ## Same result as the Mac
 
 The rewriter is a C++ port of `scripts/rewrite_app.py` and `scripts/modern/retarget_metallib.py`. A change to one has to be made in
-the other, and these have to pass:
+the other, and these have to pass. Not ported to `rewrite_app.py` yet: `encore_simplify_imports`, `kSamePlace` and `addHelpers`. So `parity_macho.py`
+is expected to differ for programs with one of the larger import formats, and `embed_macho.py` for apps that get one of the libraries above.
+
 
 - `tweak/tests/relocate.py`: the paths of the libraries that are not in `/System` on rootful jailbreaks.
 - `tweak/tests/waiting.py`: which apps `EncoreLaunch` holds back.

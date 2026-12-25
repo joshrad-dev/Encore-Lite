@@ -23,6 +23,8 @@ ROOT = HERE.parent
 OUT = ROOT / 'build/tweak'
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'scripts/modern/relink27'))
+sys.path.insert(0, str(HERE / 'helpers'))
+import build_helpers  # noqa: E402
 import build_ios16_tbds  # noqa: E402
 import dsc  # noqa: E402
 import rewrite_app  # noqa: E402
@@ -30,6 +32,7 @@ from apple_platform import target_platform  # noqa: E402
 
 PATCHER = [HERE / 'patcher' / n for n in ('metallib.cpp', 'rewrite.cpp', 'exports.cpp', 'main.mm')]
 FLAGS = ['-O2', '-Wall', '-Werror', '-Wno-missing-field-initializers', '-framework', 'Foundation']
+HELPERS = ['-I', build_helpers.OUT]             # the libraries inside encore-patch
 SUPPORT = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip() + '/System/iOSSupport/'
 UIKIT = ('-iframework', SUPPORT + 'System/Library/Frameworks', '-isystem', SUPPORT + 'usr/include', '-framework', 'UIKit')
 TIME = 1797984000      # fixed, so the same inputs give the same package
@@ -213,17 +216,18 @@ def package(architecture, files):
 def main():
     (OUT / 'host').mkdir(parents=True, exist_ok=True)
     data = data_files()
+    build_helpers.build()
     if '--host' in sys.argv:
-        run('clang++', '-std=c++17', '-fobjc-arc', *PATCHER, *FLAGS, '-o', OUT / 'host/encore-patch')
+        run('clang++', '-std=c++17', '-fobjc-arc', *PATCHER, *FLAGS, *HELPERS, '-o', OUT / 'host/encore-patch')
         return
     run('bash', str(ROOT / 'scripts/build_decrypt_helper.sh'))      # always: 0.4.0 and 0.4.1 had one whose source was never committed
     run('bash', str(HERE / 'app' / 'build_app.sh'))     # the Home Screen control app (one arm64 bundle for every package)
     with ThreadPoolExecutor() as pool:
-        host = pool.submit(run, 'clang++', '-std=c++17', '-fobjc-arc', *PATCHER, *FLAGS, '-o', OUT / 'host/encore-patch')
+        host = pool.submit(run, 'clang++', '-std=c++17', '-fobjc-arc', *PATCHER, *FLAGS, *HELPERS, '-o', OUT / 'host/encore-patch')
         built = {}
         for architecture, (number, root, _embeds, _system) in JAILBREAKS.items():
             built[architecture] = (
-                pool.submit(device, PATCHER, architecture + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=%d' % number,
+                pool.submit(device, PATCHER, architecture + '/encore-patch', '-std=c++17', '-DENCORE_JAILBREAK=%d' % number, *HELPERS,
                             entitlements=HERE / 'patcher/entitlements.plist'),
                 *(pool.submit(device, [HERE / folder / (name + '.m')], '%s/%s.dylib' % (architecture, name), '-dynamiclib', '-install_name',
                               '%s/%s%s.dylib' % (root, TWEAKS, name), *more, architectures=('arm64', 'arm64e'))

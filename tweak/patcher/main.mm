@@ -2,6 +2,7 @@
 //
 //   encore-patch list                  apps that need patching and those patched
 //   encore-patch patch <bundle id>     decrypt, rewrite, sign and replace an installed app (its originals are kept)
+//   encore-patch patch <bundle id> --diagnose   the same, and the app writes down what its crashes were about
 //   encore-patch restore <bundle id>   put the App Store files back, and leave the app alone until it is patched by hand
 //   encore-patch restore-all           the same for every patched app, without the second part (package removal)
 //   encore-patch auto                  patch every app that needs it and is as the App Store delivered it, and bring the ones an
@@ -34,6 +35,11 @@
 #include <stdexcept>
 
 #include "metallib.h"
+// tweak/helpers/build_helpers.py
+#include "kDiagnoseLibrary.h"
+#include "kFloatLibrary.h"
+#include "kGapsLibrary.h"
+#include "kSectionLibrary.h"
 #include "rewrite.h"
 
 extern char **environ;
@@ -260,7 +266,10 @@ static RewriteSettings settingsFrom(NSString *data, NSString *compatLibrary) {
 static NSString *adapterOf(const RewriteSettings &s) {
     CC_SHA256_CTX c; CC_SHA256_Init(&c);
     auto add = [&](const std::string &t) { CC_SHA256_Update(&c, t.c_str(), (CC_LONG)t.size() + 1); };
-    add(kEmbeds ? "3" : "4");               // the rules in rewrite.cpp: count up when they change
+    // Run from elsewhere, this program gives the number of release 0.4.3. Another one would have the installed package rewrite the app its way.
+    static const bool installed = [NSBundle.mainBundle.executablePath hasSuffix:@"/usr/bin/encore-patch"];
+    if (installed) add(kEmbeds ? "5" : "6");                // the rules in rewrite.cpp and addHelpers: count up when they change
+    else add(kEmbeds ? "3" : "4");
     for (auto *names : {&s.compatExports, &s.forced, &s.splitOverlaySymbols, &s.catalog}) {
         for (auto &n : std::set<std::string>(names->begin(), names->end())) add(n);
         add("");
@@ -390,7 +399,7 @@ static std::vector<Change> rewriteApp(NSString *app, const RewriteSettings &sett
             }
             Bytes out = encore_rewrite_macho(original, settings, found, exports, widget, report);
             if (embedded) out = encore_move_libraries(out, embeddedPaths(rel), *embedded);
-            if (verbose) say(@"  %@: %d redirected, %d weak, %d stand-ins", rel, report.redirected, report.weakened, report.standIns);
+            if (verbose) say(@"  %@: %d redirected, %d weak, %d stand-ins%s", rel, report.redirected, report.weakened, report.standIns, report.simplified ? ", import table simplified" : "");
             changes.push_back({rel, std::move(out), signingFor(original)});
         } catch (const std::runtime_error &e) {
             if (verbose) say(@"  %@: left as it is (%s)", rel, e.what());
@@ -410,6 +419,71 @@ static std::vector<Change> rewriteApp(NSString *app, const RewriteSettings &sett
     }
     if (embedded && !embedded->empty()) embedded->insert(kCompatName.UTF8String);       // the others may need it
     return changes;
+}
+
+// Small libraries with what EncoreApps16 lacks (tweak/helpers). They are part of this program, and are put beside the package's libraries, from
+// where embed() and digestOf() take them.
+//   EncoreFloatArrays  static [Float] arrays, which StaticArrays.c does not know: gives them their type when the app starts
+//   EncoreSection      two initializers of Section (encore_replace_section)
+//   EncoreGaps         functions of iOS 17 to 18.4 that apps which need those versions call without asking (encore_fill_gaps)
+//   EncoreDiagnose     only with --diagnose: writes down what a crash was about
+static NSString *const kFloatName = @"EncoreFloatArrays.dylib", *const kSectionName = @"EncoreSection.dylib", *const kDiagnoseName = @"EncoreDiagnose.dylib", *const kGapsName = @"EncoreGaps.dylib";
+static bool diagnoses = false;
+// Makes the app's programs load what they need of these, and returns the names. `folder`: where to put the files.
+static NSArray<NSString *> *addHelpers(std::vector<Change> &changes, const RewriteSettings &settings, NSString *folder, ExportSource &exports) {
+    auto below = [](NSString *rel, NSString *name) {
+        std::string path = "@loader_path/"; for (size_t i = 1; i < rel.pathComponents.count; i++) path += "../";
+        return path + kEmbedded.UTF8String + "/" + name.UTF8String;
+    };
+    bool sections = false, floats = false; int replaced = 0, added = 0;
+    for (auto &c : changes) {
+        if (!encore_is_macho(c.data)) continue;
+        try {
+            if (encore_replace_section(c.data, settings.compatExports, encore_library_leaf(kCompatName.UTF8String), below(c.path, kSectionName), sections)) replaced++;
+            for (auto &e : encore_parse_imports(c.data).entries) floats |= e.name == "_$ss20__StaticArrayStorageCN";
+        } catch (const std::runtime_error &e) { if (encore_is_encrypted(c.data)) continue; say(@"  %@: not fixed further (%s)", c.path, e.what()); }
+    }
+    static const Bytes gaps(kGapsLibrary, kGapsLibrary + sizeof kGapsLibrary);
+    std::unordered_set<std::string> offered, present = settings.compatExports; std::vector<std::string> unused; encore_read_library(gaps, offered, unused);
+    for (NSString *name in @[@"ImagePlayground", @"ContactProvider"])
+        if (NSString *file = [kLibraries stringByAppendingPathComponent:name]; looksLikeMacho(file)) encore_read_library(readFile(file), present, unused);
+    // The compat library has these too, but its popoverCore makes a sheet, where the app looks up iOS 16's popover as the type (Popover.c), and
+    // its next(isolation:) of these two does not hand over the error in the way that its callers expect (AsyncErrors.swift).
+    static const std::unordered_set<std::string> better = [] {
+        std::unordered_set<std::string> out; const std::string view = "_$s7SwiftUI4ViewPAAE11popoverCore", next = "8IteratorV4next9isolationxSgScA_pSgYi_tYaq_YKF";
+        for (auto &n : {view + "11isPresented16attachmentAnchor10arrowEdges0F10Detachable7contentQrAA7BindingVySbG_AA017PopoverAttachmentI0OAA4EdgeO3SetVSgSbqd__yctAaBRd__lF",
+                        view + "4item16attachmentAnchor10arrowEdges7contentQrAA7BindingVyqd__SgG_AA017PopoverAttachmentH0OAA4EdgeO3SetVSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF"}) out.insert({n, n + "QOMQ"});
+        for (auto &n : {"_$sScs" + next, "_$sScg" + next}) out.insert({n, n + "Tu"});
+        return out;
+    }();
+    bool fills = false; int filled = 0;
+    for (auto &c : changes) {
+        if (!encore_is_macho(c.data) || encore_is_encrypted(c.data)) continue;
+        try { filled += encore_fill_gaps(c.data, offered, present, better, below(c.path, kGapsName), exports, fills); }
+        catch (const std::runtime_error &e) { say(@"  %@: gaps not filled (%s)", c.path, e.what()); }
+    }
+    // Once in a process it serves all of the app's code there, so the app and each extension load it, if any of the binaries has such arrays.
+    if (floats) for (auto &c : changes) {
+        uint32_t type = 0; if (c.data.size() > 32 && encore_is_macho(c.data)) memcpy(&type, c.data.data() + 12, 4);
+        if (type != 2 /* MH_EXECUTE */) continue;
+        try { c.data = encore_add_weak_library(c.data, below(c.path, kFloatName)); added++; }
+        catch (const std::runtime_error &e) { say(@"  %@: no fix for Float lists (%s)", c.path, e.what()); }
+    }
+    NSMutableArray *names = [NSMutableArray array];
+    if (diagnoses) for (auto &c : changes) {
+        uint32_t type = 0; if (c.data.size() > 32 && encore_is_macho(c.data)) memcpy(&type, c.data.data() + 12, 4);
+        if (type != 2 /* MH_EXECUTE */ || c.path.pathComponents.count != 1) continue;     // the app itself
+        c.data = encore_add_weak_library(c.data, below(c.path, kDiagnoseName));
+        writeFile([folder stringByAppendingPathComponent:kDiagnoseName], kDiagnoseLibrary, sizeof kDiagnoseLibrary, nullptr); [names addObject:kDiagnoseName];
+        say(@"  crashes will be described in the app's Library/Caches/encore-crash.txt");
+    }
+    if (sections) { writeFile([folder stringByAppendingPathComponent:kSectionName], kSectionLibrary, sizeof kSectionLibrary, nullptr); [names addObject:kSectionName]; }
+    if (added) { writeFile([folder stringByAppendingPathComponent:kFloatName], kFloatLibrary, sizeof kFloatLibrary, nullptr); [names addObject:kFloatName]; }
+    if (fills) { writeFile([folder stringByAppendingPathComponent:kGapsName], kGapsLibrary, sizeof kGapsLibrary, nullptr); [names addObject:kGapsName]; }
+    if (filled) say(@"  Functions of iOS 17 to 18.4: %d supplied", filled);
+    if (replaced) say(@"  Section: iOS 17's in %d programs", replaced);
+    if (added) say(@"  Float lists: fixed in %d programs", added);
+    return names;
 }
 
 // For rootful jailbreaks, after rewriteApp: points what the app loads from relocatedPaths there, in files that change anyway and others.
@@ -578,6 +652,7 @@ static void updateApp(const App &a, NSDictionary *record, const RewriteSettings 
         std::set<std::string> libraries;
         std::vector<Change> changes = rewriteApp(a.path, settings, found, *exports, false, kEmbeds ? &libraries : nullptr, true);
         if (!kEmbeds) relocate(a.path, changes);
+        NSArray *helpers = kEmbeds ? addHelpers(changes, settings, kLibraries, *exports) : @[];
         changes.erase(std::remove_if(changes.begin(), changes.end(), [&](const Change &c) {
             return readFile([a.path stringByAppendingPathComponent:c.path]) == c.data;
         }), changes.end());
@@ -598,6 +673,7 @@ static void updateApp(const App &a, NSDictionary *record, const RewriteSettings 
         NSMutableDictionary *entry = [record mutableCopy]; NSString *file = [folder stringByAppendingPathComponent:@"record.plist"];
         NSMutableArray *embedded = [NSMutableArray arrayWithArray:record[@"embedded"] ?: @[]];
         for (auto &l : libraries) if (![embedded containsObject:@(fileName(l).c_str())]) [embedded addObject:@(fileName(l).c_str())];
+        for (NSString *name in helpers) if (![embedded containsObject:name]) [embedded addObject:name];
         entry[@"files"] = names; entry[@"embedded"] = embedded;
         if (![entry writeToFile:file atomically:YES]) fail(@"cannot write the record");
         if (changed.count) stopApp(a);
@@ -719,7 +795,7 @@ static void patchApp(const App &a, bool settle = false) {
 
         RewriteSettings settings = settingsFrom(kData, kCompat);
         std::set<std::string> libraries;
-        std::vector<Change> changes;
+        std::vector<Change> changes; NSArray *helpers = @[];
         if (!signOnly) {
             say(@"  checking what iOS 16 lacks");
             NSString *findings = [work stringByAppendingPathComponent:@"findings.tsv"];
@@ -728,6 +804,7 @@ static void patchApp(const App &a, bool settle = false) {
             auto exports = encore_cache_exports();
             changes = rewriteApp(copy, settings, found, *exports, true, kEmbeds ? &libraries : nullptr);
             if (!kEmbeds) relocate(copy, changes);
+            else helpers = addHelpers(changes, settings, kLibraries, *exports);
         }
         if (a.decrypted) {                  // the other programs do not fit their signatures either
             std::set<std::string> seen; for (auto &c : changes) seen.insert(c.path.UTF8String);
@@ -766,6 +843,7 @@ static void patchApp(const App &a, bool settle = false) {
         NSMutableArray *embedded = [NSMutableArray array];
         for (auto &l : libraries) [embedded addObject:@(fileName(l).c_str())];
         if (kEmbeds && !signOnly) [embedded addObjectsFromArray:markersOf(a.identifier)];
+        [embedded addObjectsFromArray:helpers];
         NSDictionary *entry = @{@"path": a.path, @"version": a.version, @"files": names, @"embedded": embedded,
                                 @"library": kEmbeds ? digestOf(embedded) : sha256(kCompat), @"adapter": adapterOf(settings), @"allSigned": @(unsettled), @"decrypted": @(a.decrypted), @"date": NSDate.date};
         if (![entry writeToFile:[record stringByAppendingPathComponent:@"record.plist"] atomically:YES]) fail(@"cannot write the record");
@@ -942,6 +1020,7 @@ int main(int argc, char **argv) {
                 return 0;
             }
             if ([command isEqual:@"probe"] && argc == 3) return probe(args[2]);
+            if ([command isEqual:@"patch"] && argc == 4 && [args[3] isEqual:@"--diagnose"]) { diagnoses = true; argc = 3; }
             if ([command isEqual:@"patch"] && argc == 3) { int l = lockState(); setSkipped(args[2], false); patchApp(findApp(args[2])); close(l); return 0; }
             if ([command isEqual:@"restore"] && argc == 3) { int l = lockState(); restoreApp(args[2]); setSkipped(args[2], true); close(l); return 0; }
             if ([command isEqual:@"restore-all"] && argc == 2) { int l = lockState(), r = restoreAll(); close(l); return r; }
@@ -959,12 +1038,14 @@ int main(int argc, char **argv) {
                     if ([args[i] isEqual:@"--embed"]) embed = args[i + 1];
                     if ([args[i] isEqual:@"--again"]) again = true;
                     if ([args[i] isEqual:@"--relocate"]) moves = true;
+                    if ([args[i] isEqual:@"--diagnose"]) diagnoses = true;
                     if ([args[i] isEqual:@"--findings"]) { std::ifstream in(args[i + 1].fileSystemRepresentation); if (!in) fail(@"missing %@", args[i + 1]); addFindings(found, in); }
                 }
                 auto exports = tbds ? encore_tbd_exports(tbds.fileSystemRepresentation) : encore_cache_exports();
                 std::set<std::string> libraries;
                 auto changes = rewriteApp(args[2], settings, found, *exports, true, embed ? &libraries : nullptr, again);
                 if (moves) relocate(args[2], changes);
+                if (embed) { NSString *to = [args[3] stringByAppendingPathComponent:kEmbedded]; makeFolder(to); addHelpers(changes, settings, to, *exports); }
                 for (auto &l : libraries) {
                     NSString *name = @(fileName(l).c_str()), *to = [[args[3] stringByAppendingPathComponent:kEmbedded] stringByAppendingPathComponent:name];
                     makeFolder(to.stringByDeletingLastPathComponent);
